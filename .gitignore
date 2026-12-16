@@ -1,0 +1,65 @@
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+*.local
+/config/local.*
+/secrets/
+*.pem
+*.key
+
+# Camera SDK distributions and local runtime data
+CH-NetSDK*/
+CH-NetSDK*.zip
+/vendor/CH-NetSDK*/
+/data/
+/evidence/
+/captures/
+/recordings/
+/logs/
+*.log
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Rust (keep Cargo.lock)
+target/
+
+# C++ / CMake
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+cmake_install.cmake
+compile_commands.json
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+
+# Vue / Vite and test outputs
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+coverage/
+playwright-report/
+test-results/
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.vs/
+*.swp
