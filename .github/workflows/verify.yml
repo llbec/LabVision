@@ -1,0 +1,37 @@
+name: Native packages
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+      - run: cargo build --release --locked
+      - run: npx playwright install chromium
+        working-directory: web
+      - run: npx playwright test
+        working-directory: web
+        env:
+          LAB_BINARY: ${{ runner.os == 'Windows' && '..\target\release\lab-vision.exe' || '../target/release/lab-vision' }}
+      - shell: bash
+        run: |
+          mkdir package
+          cp RUN.md package/
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/release/lab-vision.exe .github/start.cmd package/
+          else
+            cp target/release/lab-vision .github/start.sh package/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab-vision-${{ runner.os }}-x64
+          path: package/
