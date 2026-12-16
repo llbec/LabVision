@@ -15,6 +15,7 @@ jobs:
           node-version: 22
       - run: npm ci --prefix web
       - run: npm run build --prefix web
+      - run: cargo test --locked
       - run: cargo build --release --locked
       - run: npx playwright install chromium
         working-directory: web
@@ -33,5 +34,5 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: lab-vision-${{ runner.os }}-x64
+          name: lab-vision-web-only-${{ runner.os }}-x64
           path: package/

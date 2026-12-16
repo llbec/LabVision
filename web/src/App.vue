@@ -3,6 +3,8 @@ import { ref, onMounted, onUnmounted } from "vue";
 import { ElButton } from "element-plus";
 import "element-plus/es/components/button/style/css";
 import { Refresh, Monitor, Timer, Odometer } from "@element-plus/icons-vue";
+import Camera from "./Camera.vue";
+const preview = ref(true);
 type Health = {
   version: string;
   platform: string;
@@ -71,91 +73,122 @@ onUnmounted(() => clearInterval(timer));
     </div>
   </header>
   <main>
-    <section>
-      <h1>服务概览</h1>
-      <ElButton :icon="Refresh" :loading="busy" @click="check"
-        >立即检查</ElButton
-      >
-    </section>
-    <article :class="{ error: !info && checked }">
-      <div aria-live="polite">
-        <b>{{
-          info ? "服务运行正常" : checked ? "服务连接异常" : "正在连接服务"
-        }}</b>
-        <p>
-          {{
-            info
-              ? "管理后台已连接至业务服务"
-              : checked
-                ? "请检查服务进程与网络连接，系统将自动重试。"
-                : "正在检查业务服务状态…"
-          }}
-        </p>
-      </div>
-      <svg
-        width="240"
-        height="68"
-        viewBox="0 0 240 68"
-        fill="none"
-        aria-hidden="true"
-      >
-        <path
-          :d="
-            info ? 'M0 36H72L83 21L99 59L117 5L133 47L144 36H230' : 'M0 36H230'
-          "
-          stroke="currentColor"
-          stroke-width="3"
-        />
-        <circle cx="230" cy="36" r="6" fill="currentColor" />
-      </svg>
-    </article>
-    <div class="grid">
-      <div>
-        <label><Timer />持续运行时间</label
-        ><strong>{{ info ? duration(info.uptime_seconds) : "—" }}</strong>
-      </div>
-      <div>
-        <label><Odometer />接口响应时间</label
-        ><strong>{{ info ? samples.at(-1) + " ms" : "—" }}</strong>
-      </div>
-      <div>
-        <label><Monitor />运行平台</label
-        ><strong>{{ info ? info.platform + " / " + info.arch : "—" }}</strong>
-      </div>
-    </div>
-    <aside>
+    <nav>
+      <button :aria-pressed="preview" @click="preview = true">摄像头接入</button
+      ><button :aria-pressed="!preview" @click="preview = false">
+        服务概览
+      </button>
+    </nav>
+    <Camera v-if="preview" />
+    <template v-else>
       <section>
-        <h2>健康检查记录</h2>
-        <small>每 5 秒检查一次</small>
+        <h1>服务概览</h1>
+        <ElButton :icon="Refresh" :loading="busy" @click="check"
+          >立即检查</ElButton
+        >
       </section>
-      <div class="bars">
-        <i
-          v-for="n in 40"
-          :key="n"
-          :class="{
-            up: typeof samples[n - 1] === 'number',
-            down: samples[n - 1] === null,
-          }"
-          :title="
-            samples[n - 1] === undefined
-              ? '暂无记录'
-              : samples[n - 1] === null
-                ? '异常'
-                : samples[n - 1] + ' ms'
-          "
-        ></i>
+      <article :class="{ error: !info && checked }">
+        <div aria-live="polite">
+          <b>{{
+            info ? "服务运行正常" : checked ? "服务连接异常" : "正在连接服务"
+          }}</b>
+          <p>
+            {{
+              info
+                ? "管理后台已连接至业务服务"
+                : checked
+                  ? "请检查服务进程与网络连接，系统将自动重试。"
+                  : "正在检查业务服务状态…"
+            }}
+          </p>
+        </div>
+        <svg
+          width="240"
+          height="68"
+          viewBox="0 0 240 68"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            :d="
+              info
+                ? 'M0 36H72L83 21L99 59L117 5L133 47L144 36H230'
+                : 'M0 36H230'
+            "
+            stroke="currentColor"
+            stroke-width="3"
+          />
+          <circle cx="230" cy="36" r="6" fill="currentColor" />
+        </svg>
+      </article>
+      <div class="grid">
+        <div>
+          <label><Timer />持续运行时间</label
+          ><strong>{{ info ? duration(info.uptime_seconds) : "—" }}</strong>
+        </div>
+        <div>
+          <label><Odometer />接口响应时间</label
+          ><strong>{{ info ? samples.at(-1) + " ms" : "—" }}</strong>
+        </div>
+        <div>
+          <label><Monitor />运行平台</label
+          ><strong>{{ info ? info.platform + " / " + info.arch : "—" }}</strong>
+        </div>
       </div>
-      <section>
-        <small
-          >正常 {{ samples.filter((s) => s !== null).length }}　异常
-          {{ samples.filter((s) => s === null).length }}</small
-        ><small>最近检查 {{ checked || "—" }}</small>
-      </section>
-    </aside>
-    <footer>GET /api/health　·　仅显示本页最近 40 次检查结果</footer>
+      <aside>
+        <section>
+          <h2>健康检查记录</h2>
+          <small>每 5 秒检查一次</small>
+        </section>
+        <div class="bars">
+          <i
+            v-for="n in 40"
+            :key="n"
+            :class="{
+              up: typeof samples[n - 1] === 'number',
+              down: samples[n - 1] === null,
+            }"
+            :title="
+              samples[n - 1] === undefined
+                ? '暂无记录'
+                : samples[n - 1] === null
+                  ? '异常'
+                  : samples[n - 1] + ' ms'
+            "
+          ></i>
+        </div>
+        <section>
+          <small
+            >正常 {{ samples.filter((s) => s !== null).length }}　异常
+            {{ samples.filter((s) => s === null).length }}</small
+          ><small>最近检查 {{ checked || "—" }}</small>
+        </section>
+      </aside>
+      <footer>GET /api/health　·　仅显示本页最近 40 次检查结果</footer>
+    </template>
   </main>
 </template>
 <style>
+nav {
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid #dfe7e9;
+  margin-bottom: 22px;
+}
+nav button {
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: #627580;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  padding: 0 2px 12px;
+  cursor: pointer;
+}
+nav button[aria-pressed="true"] {
+  border-color: #147466;
+  color: #147466;
+}
 * {
   box-sizing: border-box;
 }

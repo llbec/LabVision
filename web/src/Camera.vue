@@ -1,0 +1,362 @@
+<script setup lang="ts">
+import { ref, onMounted, onUnmounted, computed } from "vue";
+import { ElButton } from "element-plus";
+import { VideoCamera } from "@element-plus/icons-vue";
+
+const ip = ref(""),
+  username = ref(""),
+  password = ref(""),
+  port = ref(3000),
+  channel = ref(1);
+const state = ref("loading"),
+  frame = ref(""),
+  meta = ref(""),
+  error = ref(""),
+  busy = ref(false);
+const lastIssue = ref("");
+const messages: Record<string, string> = {
+  loading: "正在检查连接",
+  idle: "未连接",
+  connecting: "正在连接摄像头",
+  stopping: "正在释放连接",
+  online: "在线",
+  auth_failed: "登录失败，请检查用户名和密码",
+  locked: "设备账号已锁定，请先解除锁定",
+  port_error: "设备通信端口错误",
+  login_failed: "登录失败，请检查设备设置",
+  logging_in: "正在登录设备",
+  starting_stream: "登录成功，正在连接视频通道",
+  waiting_frame: "已建立视频连接，正在等待首帧",
+  checking: "正在确认设备进程状态",
+  login_timeout: "SDK 登录超时（-300），请确认使用厂商 SDK 端口",
+  network_error: "SDK 网络连接失败（-304），请核对设备 IP、端口和网络连通性",
+  stream_timeout: "登录成功，等待视频头超时（-307）",
+  frame_timeout: "视频连接已建立，但未收到新画面",
+  worker_timeout: "设备进程响应超时，请检查 SDK 运行环境",
+  stream_error: "登录成功，取流失败（-308），请检查通道和预览权限",
+  decode_error: "无法解码画面，请检查视频格式与解码库",
+  sdk_error: "SDK 加载或初始化失败，请检查设备运行库",
+  worker_missing: "设备程序不可用，请检查运行包",
+  worker_error: "设备进程异常，正在重启",
+  unavailable: "无法连接业务服务",
+};
+const active = computed(() =>
+  [
+    "connecting",
+    "online",
+    "logging_in",
+    "starting_stream",
+    "waiting_frame",
+    "checking",
+    "login_timeout",
+    "network_error",
+    "stream_timeout",
+    "frame_timeout",
+    "worker_timeout",
+    "stream_error",
+    "worker_error",
+    "stopping",
+  ].includes(state.value),
+);
+let timer: number,
+  revision = 0;
+function clear() {
+  if (frame.value) URL.revokeObjectURL(frame.value);
+  frame.value = "";
+  meta.value = "";
+}
+async function poll() {
+  const id = revision;
+  try {
+    const r = await fetch("/api/camera", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!r.ok) throw Error();
+    const data = await r.json();
+    if (id !== revision) return;
+    state.value = data.status;
+    if (
+      [
+        "network_error",
+        "login_timeout",
+        "stream_timeout",
+        "frame_timeout",
+        "worker_timeout",
+        "stream_error",
+        "worker_error",
+      ].includes(data.status)
+    )
+      lastIssue.value = messages[data.status];
+    if (!active.value || data.status === "online") lastIssue.value = "";
+    if (state.value !== "online") {
+      clear();
+      return;
+    }
+    const shot = await fetch("/api/camera/frame", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!shot.ok || shot.status === 204) throw Error();
+    const blob = await shot.blob();
+    if (id !== revision) return;
+    clear();
+    frame.value = URL.createObjectURL(blob);
+    meta.value =
+      "帧 #" +
+      shot.headers.get("x-frame-id") +
+      " · " +
+      new Date(Number(shot.headers.get("x-received-ms"))).toLocaleTimeString(
+        "zh-CN",
+        { hour12: false },
+      );
+  } catch {
+    if (id === revision) {
+      clear();
+      state.value = "unavailable";
+    }
+  } finally {
+    if (id === revision)
+      timer = window.setTimeout(poll, state.value === "online" ? 200 : 700);
+  }
+}
+async function submit(stop: boolean) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  const id = ++revision;
+  window.clearTimeout(timer);
+  clear();
+  try {
+    const r = await fetch("/api/camera", {
+      method: stop ? "DELETE" : "POST",
+      headers: { "Content-Type": "application/json", "X-Lab-Vision": "camera" },
+      body: stop
+        ? undefined
+        : JSON.stringify({
+            ip: ip.value.trim(),
+            port: port.value,
+            username: username.value,
+            password: password.value,
+            channel: channel.value,
+          }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!r.ok) {
+      error.value =
+        "请检查 IPv4 地址、端口和通道。账号及密码各限 15 个 UTF-8 字节。";
+      return;
+    }
+    lastIssue.value = "";
+    password.value = "";
+    state.value = stop ? "stopping" : "connecting";
+  } catch {
+    error.value = "无法提交，请检查业务服务。";
+  } finally {
+    busy.value = false;
+    if (id === revision) timer = window.setTimeout(poll, 150);
+  }
+}
+onMounted(poll);
+onUnmounted(() => {
+  revision++;
+  window.clearTimeout(timer);
+  clear();
+});
+</script>
+<template>
+  <div class="layout">
+    <form @submit.prevent="submit(false)">
+      <h2>临时连接</h2>
+      <fieldset :disabled="active || busy">
+        <div class="fields">
+          <label
+            >设备 IPv4 地址<input
+              v-model="ip"
+              required
+              placeholder="192.168.1.100"
+          /></label>
+          <div class="pair">
+            <label
+              >SDK 端口<input
+                v-model.number="port"
+                type="number"
+                min="1"
+                max="65535"
+                required
+            /></label>
+            <label
+              >通道号<input
+                v-model.number="channel"
+                type="number"
+                min="1"
+                max="255"
+                required
+            /></label>
+          </div>
+          <label
+            >用户名<input
+              v-model="username"
+              required
+              autocomplete="off"
+              maxlength="15"
+          /></label>
+          <label
+            >密码<input
+              v-model="password"
+              type="password"
+              required
+              autocomplete="new-password"
+              maxlength="15"
+          /></label>
+        </div>
+      </fieldset>
+      <div v-if="error" role="alert">{{ error }}</div>
+      <ElButton
+        v-if="active"
+        :loading="busy"
+        native-type="button"
+        @click="submit(true)"
+        >断开连接</ElButton
+      >
+      <ElButton
+        v-else
+        :loading="busy"
+        :disabled="state === 'loading'"
+        color="#147466"
+        native-type="submit"
+        >连接摄像头</ElButton
+      >
+      <small>连接信息仅在服务运行期间保留。关闭页面不会断开设备。</small>
+    </form>
+    <div class="preview">
+      <section>
+        <h2>实时预览</h2>
+        <span :class="{ live: state === 'online' }">{{
+          frame ? "在线" : active ? "连接中" : "未连接"
+        }}</span>
+      </section>
+      <div class="screen">
+        <img v-if="frame" :src="frame" alt="摄像头实时画面" />
+        <template v-else
+          ><VideoCamera />
+          <div role="status">{{ messages[state] }}</div></template
+        >
+      </div>
+      <small v-if="lastIssue"
+        >自动重连中 ·
+        {{
+          lastIssue === messages[state]
+            ? "可断开连接修改参数"
+            : "上次异常：" + lastIssue
+        }}</small
+      >
+      <small v-else>{{ meta || "主码流 · TCP · 单路预览" }}</small>
+    </div>
+  </div>
+</template>
+<style scoped>
+.layout {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+form,
+.preview {
+  background: white;
+  border: 1px solid #dfe7e9;
+  padding: 22px;
+  border-radius: 16px;
+}
+fieldset {
+  border: none;
+  padding: 0;
+  margin: 20px 0;
+  min-width: 0;
+}
+.fields {
+  display: grid;
+  gap: 15px;
+}
+label,
+small {
+  display: block;
+  font-size: 13px;
+}
+input {
+  margin-top: 6px;
+  width: 100%;
+  font: inherit;
+  font-size: 15px;
+  padding: 10px;
+  border: 1px solid #cfdcdc;
+  color: #142d34;
+  border-radius: 7px;
+  outline-color: #147466;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.el-button {
+  width: 100%;
+  height: 40px;
+}
+small {
+  margin-top: 15px;
+  line-height: 1.65;
+}
+span {
+  background: #edf2f4;
+  color: #546670;
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 20px;
+}
+.live {
+  color: #147466;
+  background: #dcf7ed;
+}
+.screen {
+  margin-top: 18px;
+  aspect-ratio: 16/9;
+  background: #13282e;
+  color: #b9d0d2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 14px;
+  border-radius: 10px;
+  text-align: center;
+  overflow: hidden;
+}
+.screen svg {
+  width: 44px;
+  color: #7caaaa;
+}
+.screen img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  min-height: 0;
+}
+[role="alert"] {
+  font-size: 13px;
+  color: #ac402b;
+  margin-bottom: 12px;
+}
+@media (max-width: 780px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+  .preview {
+    grid-row: 1;
+  }
+  .screen {
+    font-size: 13px;
+  }
+}
+</style>

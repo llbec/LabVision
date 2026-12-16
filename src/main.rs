@@ -1,3 +1,4 @@
+mod camera;
 use axum::{Json, Router, extract::State, http::header, response::Html, routing::get};
 use std::{net::Ipv4Addr, time::Instant};
 
@@ -47,6 +48,32 @@ async fn main() -> std::io::Result<()> {
                 )
             }),
         )
+        .with_state(Instant::now())
+        .merge(camera::routes())
+        .layer(axum::middleware::from_fn(
+            |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                // Only the local UI should be able to open a camera or read frames.
+                let host = req
+                    .headers()
+                    .get(header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .split(':')
+                    .next();
+                if !matches!(host, Some("127.0.0.1" | "localhost"))
+                    || req
+                        .headers()
+                        .get("sec-fetch-site")
+                        .is_some_and(|v| v == "cross-site")
+                {
+                    return axum::response::Response::builder()
+                        .status(403)
+                        .body(axum::body::Body::empty())
+                        .unwrap();
+                }
+                next.run(req).await
+            },
+        ))
         .layer(axum::middleware::map_response(
             async |mut res: axum::response::Response| {
                 res.headers_mut().insert(
@@ -55,8 +82,7 @@ async fn main() -> std::io::Result<()> {
                 );
                 res
             },
-        ))
-        .with_state(Instant::now());
+        ));
     let port = std::env::var("LAB_VISION_PORT")
         .unwrap_or_else(|_| "8787".into())
         .parse::<u16>()

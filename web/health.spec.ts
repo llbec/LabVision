@@ -4,10 +4,11 @@ test("health, outage, recovery and narrow view", async ({ page, request }) => {
   expect(health.ok()).toBeTruthy();
   expect(await health.json()).toMatchObject({
     status: "ok",
-    version: "0.1.0",
+    version: "0.2.1",
     uptime_seconds: expect.any(Number),
   });
   await page.goto("/");
+  await page.getByRole("button", { name: "服务概览" }).click();
   await expect(page.getByText("服务运行正常")).toBeVisible();
   await expect(page.getByText(/正常 2/)).toBeVisible({ timeout: 8000 });
   await page.route("**/api/health", (route) => route.abort());
