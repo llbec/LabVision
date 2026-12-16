@@ -1,4 +1,5 @@
 mod camera;
+mod logging;
 use axum::{Json, Router, extract::State, http::header, response::Html, routing::get};
 use std::{net::Ipv4Addr, time::Instant};
 
@@ -23,7 +24,15 @@ async fn health(State(start): State<Instant>) -> Json<Health> {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    tracing_subscriber::fmt().with_ansi(false).init();
+    logging::init();
+    let result = run().await;
+    if let Err(e) = &result {
+        tracing::error!(error=%e,"service failed");
+    }
+    result
+}
+
+async fn run() -> std::io::Result<()> {
     let app = Router::new()
         .route("/api/health", get(health))
         .route(

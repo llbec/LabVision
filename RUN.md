@@ -1,4 +1,4 @@
-# LabVision 0.2.1 · 单路摄像头预览
+# LabVision 0.2.2 · 单路摄像头预览
 
 解压完整运行包并保留 device 子目录。Windows x64 运行 start.cmd，Linux x86_64 在解压目录执行 `sh start.sh`。Linux 使用 glibc、libstdc++ 和 zlib。无需数据库或大模型密钥。
 
@@ -10,9 +10,31 @@
 
 在终端按 Ctrl+C 停止服务。端口占用时，Linux 执行 `LAB_VISION_PORT=9090 sh start.sh`，Windows PowerShell 先执行 `$env:LAB_VISION_PORT=9090` 再执行 `.\start.cmd`。
 
+## 运行日志
+
+默认同时输出到启动终端和主程序所在目录下的 `logs/lab-vision.log`。时间戳以 UTC 表示（末尾为 Z），北京时间加 8 小时。重启后追加写入。当前文件达到 10 MiB 时轮转，最多保留 5 个归档，`lab-vision.1.log` 最新。无法写入文件时终端会提示原因，服务继续运行。
+
+| 环境变量 | 默认值 | 用法 |
+| --- | --- | --- |
+| LAB_VISION_LOG_LEVEL | info | error、warn、info、debug 或 off。临时排障使用 debug，修改后重启生效。 |
+| LAB_VISION_LOG_DIR | 程序目录下的 logs | 可指定其他可写目录。多实例分别使用不同的目录。 |
+
+在 Windows PowerShell 中进入解压目录，启用详细日志并启动服务。
+
+```powershell
+$env:LAB_VISION_LOG_LEVEL = "debug"
+.\start.cmd
+```
+
+另开 PowerShell 窗口，在同一目录执行 `Get-Content .\logs\lab-vision.log -Tail 80 -Wait` 可查看最新日志。Linux 使用 `LAB_VISION_LOG_LEVEL=debug sh start.sh` 启动，另开终端执行 `tail -f logs/lab-vision.log`。
+
+每次尝试连接都会生成一个 attempt 编号，重启后重新计数。先查找出错时间附近的 camera connection ended，再按同一编号回看设备进程启动、SDK 初始化、登录、取流、首帧及退出记录。elapsed_ms 为本次尝试累计毫秒数，delay_s 为重连等待秒数。debug 额外记录设备进程号、JPEG 大小和约每 30 秒一次的预览统计。
+
+应用日志只收集允许的操作名称、诊断分类和数值，不转存厂商原始文本，不记录用户名、密码、完整 IP 或画面。厂商自行生成的日志由 SDK 单独管理，不受上述轮转设置控制。向他人提供日志前请检查本机目录名等信息。
+
 ## 连接异常诊断
 
-先到「服务概览」确认版本为 0.2.1。主程序和 device 目录必须来自同一运行包。重试时可看预览下方的上次异常，以及终端中的 stage、code 和 reason。
+先到「服务概览」确认版本为 0.2.2。主程序和 device 目录必须来自同一运行包。重试时可看预览下方的上次异常，以及终端中的 stage、code 和 reason。
 
 | 提示 | 排查方向 |
 | --- | --- |

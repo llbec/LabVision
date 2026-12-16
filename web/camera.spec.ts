@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 test("camera rejects invalid parameters and foreign form posts", async ({
   request,
 }) => {
@@ -38,7 +38,7 @@ test("camera login, preview, worker crash, recovery and disconnect", async ({
   await page.getByRole("button", { name: "断开连接" }).click();
   await expect(submit).toBeEnabled();
   await page.getByLabel("SDK 端口").fill("3000");
-  await password.fill("wrong");
+  await password.fill("SECRET-LV-123");
   await submit.click();
   await expect(page.getByText(/登录失败，请检查用户名/)).toBeVisible();
   await password.fill("test");
@@ -60,4 +60,36 @@ test("camera login, preview, worker crash, recovery and disconnect", async ({
   await expect
     .poll(async () => (await (await request.get("/api/camera")).json()).status)
     .toBe("idle");
+  if (process.env.LAB_VISION_LOG_DIR) {
+    await expect
+      .poll(async () =>
+        (
+          await readFile(
+            process.env.LAB_VISION_LOG_DIR + "/lab-vision.log",
+            "utf8",
+          )
+        ).includes('operation="StopRealPlay"'),
+      )
+      .toBeTruthy();
+    const log = await readFile(
+      process.env.LAB_VISION_LOG_DIR + "/lab-vision.log",
+      "utf8",
+    );
+    for (const message of [
+      "Startup_V4",
+      "SyncLogon",
+      "-302",
+      "SyncRealPlay",
+      "first JPEG received",
+      "reconnect scheduled",
+      "camera disconnect requested",
+    ]) {
+      expect(log).toContain(message);
+    }
+    expect(log).toContain('operation="Logoff"');
+    expect(log).toContain('operation="Cleanup"');
+    expect(log).not.toContain("worker did not exit within grace period");
+    expect(log).not.toContain("SECRET-LV-123");
+    expect(log).not.toContain("fixture.jpg");
+  }
 });

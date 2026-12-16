@@ -91,7 +91,18 @@ async fn connect(
     body: Result<Json<Login>, axum::extract::rejection::JsonRejection>,
 ) -> Result<StatusCode, StatusCode> {
     authorize(&headers)?;
-    let packet = body.map_err(|_| StatusCode::BAD_REQUEST)?.encode()?;
+    let login = body.map_err(|_| {
+        tracing::warn!("invalid camera request");
+        StatusCode::BAD_REQUEST
+    })?;
+    let packet = login
+        .encode()
+        .inspect_err(|_| tracing::warn!("invalid camera parameters"))?;
+    tracing::info!(
+        port = login.port,
+        channel = login.channel,
+        "camera connect requested"
+    );
     c.desired.send_replace(Some(Arc::new(packet)));
     Ok(StatusCode::ACCEPTED)
 }
@@ -104,6 +115,7 @@ fn authorize(headers: &HeaderMap) -> Result<(), StatusCode> {
 }
 async fn disconnect(State(c): State<Camera>, headers: HeaderMap) -> Result<StatusCode, StatusCode> {
     authorize(&headers)?;
+    tracing::info!("camera disconnect requested");
     c.desired.send_replace(None);
     *c.view.lock().unwrap() = Snapshot::empty("idle");
     Ok(StatusCode::ACCEPTED)
@@ -181,6 +193,7 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
         .join("device");
     let binary = dir.join(format!("lab-vision-device{}", std::env::consts::EXE_SUFFIX));
     let mut seq = 0;
+    let mut attempt = 0u64;
     let mut delay = 2;
     loop {
         let request = rx.borrow_and_update().clone();
@@ -193,21 +206,35 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
             continue;
         };
         *view.lock().unwrap() = Snapshot::empty("connecting");
+        attempt += 1;
+        let started = std::time::Instant::now();
+        let mut summary = started;
+        let mut frames = 0u64;
+        tracing::info!(attempt, "starting device worker");
         let mut cmd = Command::new(&binary);
         cmd.current_dir(&dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(target_os = "linux")]
         cmd.env("LD_LIBRARY_PATH", &dir);
-        let Ok(mut child) = cmd.spawn() else {
-            *view.lock().unwrap() = Snapshot::empty("worker_missing");
-            if rx.changed().await.is_err() {
-                return;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                tracing::error!(attempt,%error,"device worker failed to start");
+                *view.lock().unwrap() = Snapshot::empty("worker_missing");
+                if rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
             }
-            continue;
         };
+        tracing::debug!(attempt,pid=?child.id(),"device worker started");
+        let mut diagnostics = tokio::spawn(crate::logging::device(
+            attempt,
+            child.stderr.take().unwrap(),
+        ));
         let mut input = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
         let mut deadline = Duration::from_secs(35);
@@ -227,6 +254,12 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
                             -2 => "starting_stream",
                             _ => "waiting_frame",
                         };
+                        tracing::info!(
+                            attempt,
+                            stage,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "camera progress"
+                        );
                         *view.lock().unwrap() = Snapshot::empty(stage);
                     }
                     Ok(Ok(Message::Event(code))) => {
@@ -236,6 +269,25 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
                     Ok(Ok(Message::Frame(jpeg))) => {
                         stage = "online";
                         seq += 1;
+                        frames += 1;
+                        if frames == 1 {
+                            tracing::info!(
+                                attempt,
+                                frame_id = seq,
+                                bytes = jpeg.len(),
+                                elapsed_ms = started.elapsed().as_millis() as u64,
+                                "first JPEG received"
+                            );
+                        } else if summary.elapsed() >= Duration::from_secs(30) {
+                            tracing::debug!(
+                                attempt,
+                                frames,
+                                frame_id = seq,
+                                bytes = jpeg.len(),
+                                "preview active"
+                            );
+                            summary = std::time::Instant::now();
+                        }
                         delay = 2;
                         deadline = Duration::from_secs(10);
                         *view.lock().unwrap() = Snapshot {
@@ -248,8 +300,17 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
                             jpeg: Some(jpeg),
                         };
                     }
-                    Ok(Err(_)) => break false,
+                    Ok(Err(error)) => {
+                        tracing::warn!(attempt,stage,%error,"preview pipe closed");
+                        break false;
+                    }
                     Err(_) => {
+                        tracing::warn!(
+                            attempt,
+                            stage,
+                            timeout_s = deadline.as_secs(),
+                            "worker timeout"
+                        );
                         reported = Some(-403);
                         break false;
                     }
@@ -268,17 +329,32 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
         let code = match timeout(Duration::from_secs(2), child.wait()).await {
             Ok(Ok(exit)) => exit.code(),
             _ => {
+                tracing::warn!(attempt, stage, "worker did not exit within grace period");
                 let _ = child.kill().await;
                 Some(-403)
             }
         };
+        if timeout(Duration::from_millis(250), &mut diagnostics)
+            .await
+            .is_err()
+        {
+            diagnostics.abort();
+        }
+        tracing::info!(attempt,frames,exit=?code,elapsed_ms=started.elapsed().as_millis() as u64,"device worker stopped");
         if changed {
             delay = 2;
             continue;
         }
         let code = reported.or(code);
         let (reason, retry) = failure(code);
-        tracing::warn!(stage, ?code, reason, retry, "camera connection ended");
+        tracing::warn!(
+            attempt,
+            stage,
+            ?code,
+            reason,
+            retry,
+            "camera connection ended"
+        );
         *view.lock().unwrap() = Snapshot::empty(reason);
         if !retry {
             if rx.changed().await.is_err() {
@@ -286,6 +362,7 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
             }
             delay = 2;
         } else {
+            tracing::info!(attempt, delay_s = delay, "reconnect scheduled");
             tokio::select! {
                 _=sleep(Duration::from_secs(delay))=>delay=(delay*2).min(30),
                 _=rx.changed()=>delay=2
