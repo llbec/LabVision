@@ -67,6 +67,8 @@ static bool parent_disconnected() {
 #endif
 }
 
+#include "talk.hpp"
+
 static int preview(FILE* out, LogonPara& login, int channel) {
     LOAD(SyncLogon);
     LOAD(Logoff);
@@ -114,9 +116,11 @@ static int preview(FILE* out, LogonPara& login, int channel) {
     int result = 24;
     bool first = true;
     bool capture_failed = false;
+    talk::Sender sender;
     for (int missed = 0; missed < 40; ++missed) {
         tick();
         if (parent_disconnected()) { result = 0; break; }
+        sender.update(out,id,channel);
         unsigned current = video_frames.load(std::memory_order_relaxed);
         const bool fresh_callback = current != last;
         if (!fresh_callback && last != 1) continue;
@@ -152,6 +156,7 @@ static int preview(FILE* out, LogonPara& login, int channel) {
         missed = -1;
         result = 24;
     }
+    sender.finish();
     if (result) report(out, result == 27 ? -401 : -402);
     free(previous);
     free(jpg);

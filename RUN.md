@@ -1,4 +1,4 @@
-# LabVision 0.2.2 · 单路摄像头预览
+# LabVision 0.3.0 · 摄像头预览与现场语音试播
 
 解压完整运行包并保留 device 子目录。Windows x64 运行 start.cmd，Linux x86_64 在解压目录执行 `sh start.sh`。Linux 使用 glibc、libstdc++ 和 zlib。无需数据库或大模型密钥。
 
@@ -9,6 +9,30 @@
 5. 「服务概览」每 5 秒检查一次 [业务服务](http://127.0.0.1:8787/api/health)。摄像头离线时业务服务仍可正常运行。
 
 在终端按 Ctrl+C 停止服务。端口占用时，Linux 执行 `LAB_VISION_PORT=9090 sh start.sh`，Windows PowerShell 先执行 `$env:LAB_VISION_PORT=9090` 再执行 `.\start.cmd`。
+
+## 现场语音试播
+
+1. 连接摄像头，确认预览在线，提前告知现场人员。试播会使用现场设备的对讲扬声器。请勿在他人使用对讲时试播。
+2. 预览下方选择「设备对讲」或「当前视频通道」。直连摄像头默认选设备对讲。经录像机接入时先确认通道号和扬声器所在位置，再选择当前视频通道。
+3. 点击「向现场试播」。提示语为“请注意，请佩戴好手套后再进行实验操作。”仅手动触发，发送期间禁止重复提交。关闭页面不等于停止发送，断开设备可中止试播。
+4. 现场确认首尾完整、音调正常、声音清晰且仅播放一次。后台的“语音已发送”仅说明 SDK 接收数据并成功结束对讲。再次试播，确认通道可以复用，预览持续更新。
+5. 联调时记录设备型号、系统、对讲目标、听感和日志中的返回值。设备对讲失败时不会自动切换到其他扬声器或重放。
+
+| 异常 | 对应日志与处理 |
+| --- | --- |
+| 打开对讲失败 | 查 SycVoiceTalkStart，核对对讲权限、通道号、设备支持情况和是否已被占用。 |
+| 发送失败 | 查 SycVoiceTalkInputData，核对 PCM 参数。失败后仍会调用 SycVoiceTalkStop。 |
+| 释放失败 | 查 SycVoiceTalkStop，断开后重连，确认原通道已释放。 |
+| 已发送但现场无声 | 核对目标、扬声器接线和音量。若使用 Linux，另查 libQAudioSDK.so 提示。当前厂商 Linux 包未包含该库，需实测是否影响应用直接输入。 |
+| 设备程序不支持试播 | 请完整解压 0.3.0 包，勿混用旧版设备进程或音频文件。 |
+
+随包提示音为本地合成的中文 WAV。使用 FFmpeg 预转换为 8 kHz、16 位小端、单声道 PCM，运行时跳过 WAV 头，每 40 ms 发送 640 字节，最后一帧补静音。该参数参考厂商 Windows 示例，设备兼容性以实际播放为准。使用应用输入模式，不采集主机麦克风。
+
+如需重新生成同一提示音的 WAV，在项目根目录执行以下命令，源文件时长须不超过 15 秒。更新后将文件复制到运行包的 device 目录。界面提示文字固定，修改文案需同步更新页面。
+
+```sh
+ffmpeg -i input.wav -ac 1 -ar 8000 -bitexact -c:a pcm_s16le device/gloves.wav
+```
 
 ## 运行日志
 
@@ -34,7 +58,7 @@ $env:LAB_VISION_LOG_LEVEL = "debug"
 
 ## 连接异常诊断
 
-先到「服务概览」确认版本为 0.2.2。主程序和 device 目录必须来自同一运行包。重试时可看预览下方的上次异常，以及终端中的 stage、code 和 reason。
+先到「服务概览」确认版本为 0.3.0。主程序和 device 目录必须来自同一运行包。重试时可看预览下方的上次异常，以及终端中的 stage、code 和 reason。
 
 | 提示 | 排查方向 |
 | --- | --- |
@@ -64,13 +88,14 @@ cmake --install build/device --config Release --prefix target/release
 
 ## 联调与验证
 
-Rust 启动 C++ 子进程，通过标准输入依次发送 IPv4、用户名、密码（各为一个长度字节及对应的 UTF-8 字节）、小端端口 u16 和从 0 起算的通道 u8。标准输出使用小端 i32 前缀，正数表示后续 JPEG 的字节数，负数表示连接阶段或错误。预览 API 为 GET /api/camera/frame，响应头 X-Frame-Id 和 X-Received-Ms 标识帧编号和接收时间，暂无画面返回 204。
+Rust 启动 C++ 子进程，通过标准输入依次发送 IPv4、用户名、密码（各为一个长度字节及对应的 UTF-8 字节）、小端端口 u16 和从 0 起算的通道 u8。登录后，单字节 D 或 C 分别请求设备或通道对讲。标准输出使用小端 i32 前缀，正数表示后续 JPEG 的字节数，负数表示连接阶段、试播状态或错误。手动试播使用 POST /api/camera/talk，要求 X-Lab-Vision 请求头为 camera，JSON 请求体为字符串 "device" 或 "channel"。返回 202 表示已受理，409 表示离线或忙。GET /api/camera 的 talk 字段提供本次连接下的试播状态。预览 API 为 GET /api/camera/frame，响应头 X-Frame-Id 和 X-Received-Ms 标识帧编号和接收时间，暂无画面返回 204。
 
 在 web 目录执行 `npx playwright install chromium` 和 `npx playwright test`，默认使用 cargo build 生成的调试程序。完整模拟测试须使用隔离目录，禁止用测试库覆盖真实 SDK。以下为 macOS 本机测试命令，从项目根目录执行。
 
 ```sh
 cargo build --locked
 mkdir -p target/mock/device
+cp device/gloves.wav target/mock/device/
 cp target/debug/lab-vision target/mock/
 clang++ -std=c++17 -I "$SDK_ROOT/头文件" device/main.cpp -o target/mock/device/lab-vision-device
 clang++ -std=c++17 -I "$SDK_ROOT/头文件" -dynamiclib device/fake_sdk.cpp -o target/mock/device/libnvssdk.so

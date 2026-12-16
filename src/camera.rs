@@ -4,7 +4,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::get,
+    routing::{get, post},
 };
 use std::{
     net::Ipv4Addr,
@@ -15,7 +15,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::watch,
+    sync::{mpsc, watch},
     time::{sleep, timeout},
 };
 
@@ -51,6 +51,9 @@ impl Login {
 #[derive(serde::Serialize, Clone)]
 struct Snapshot {
     status: &'static str,
+    talk: &'static str,
+    #[serde(skip)]
+    commands: Option<mpsc::Sender<u8>>,
     frame_id: u64,
     received_ms: u64,
     #[serde(skip)]
@@ -60,6 +63,8 @@ impl Snapshot {
     fn empty(status: &'static str) -> Self {
         Self {
             status,
+            talk: "idle",
+            commands: None,
             frame_id: 0,
             received_ms: 0,
             jpeg: None,
@@ -79,6 +84,7 @@ pub fn routes() -> Router {
     tokio::spawn(supervise(rx, view.clone()));
     Router::new()
         .route("/api/camera", get(status).post(connect).delete(disconnect))
+        .route("/api/camera/talk", post(talk))
         .route("/api/camera/frame", get(frame))
         .with_state(Camera { desired, view })
         .layer(axum::extract::DefaultBodyLimit::max(2048))
@@ -113,6 +119,50 @@ fn authorize(headers: &HeaderMap) -> Result<(), StatusCode> {
         Err(StatusCode::FORBIDDEN)
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Target {
+    Device,
+    Channel,
+}
+
+async fn talk(
+    State(c): State<Camera>,
+    headers: HeaderMap,
+    Json(target): Json<Target>,
+) -> Result<StatusCode, StatusCode> {
+    authorize(&headers)?;
+    let mut view = c.view.lock().unwrap();
+    if view.status != "online" || matches!(view.talk, "queued" | "sending") {
+        return Err(StatusCode::CONFLICT);
+    }
+    let cmd = match target {
+        Target::Device => b'D',
+        Target::Channel => b'C',
+    };
+    view.commands
+        .as_ref()
+        .ok_or(StatusCode::CONFLICT)?
+        .try_send(cmd)
+        .map_err(|_| StatusCode::CONFLICT)?;
+    view.talk = "queued";
+    tracing::info!(target_mode=%char::from(cmd),rate_hz=8000,channels=1,bits=16,packet_ms=40,"manual talk requested");
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn audio_status(code: i32) -> &'static str {
+    match code {
+        -10 => "sending",
+        -11 => "sent",
+        -12 => "unsupported",
+        -13 => "invalid_audio",
+        -14 => "start_failed",
+        -15 => "input_failed",
+        -16 => "stop_failed",
+        _ => "cancelled",
+    }
+}
+
 async fn disconnect(State(c): State<Camera>, headers: HeaderMap) -> Result<StatusCode, StatusCode> {
     authorize(&headers)?;
     tracing::info!("camera disconnect requested");
@@ -237,15 +287,27 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
         ));
         let mut input = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
+        // A new queue per worker prevents replay across disconnect/reconnect.
+        let (tx, mut commands) = mpsc::channel::<u8>(1);
         let mut deadline = Duration::from_secs(35);
         let mut reported = None;
         let mut stage = "connecting";
         let changed = if input.write_all(&packet).await.is_ok() {
-            loop {
-                let msg = tokio::select! {
-                    biased;
-                    _=rx.changed()=>break true,
-                    result=timeout(deadline, read_message(&mut output))=>result,
+            'session: loop {
+                // Preserve a partially read JPEG while writing a talk command.
+                let pending = timeout(deadline, read_message(&mut output));
+                tokio::pin!(pending);
+                let msg = loop {
+                    tokio::select! {
+                        biased;
+                        _=rx.changed()=>break 'session true,
+                        Some(command)=commands.recv()=>{
+                            if input.write_all(&[command]).await.is_err(){
+                                break 'session false;
+                            }
+                        }
+                        result=&mut pending=>break result,
+                    }
                 };
                 match msg {
                     Ok(Ok(Message::Event(code @ -3..=-1))) => {
@@ -261,6 +323,11 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
                             "camera progress"
                         );
                         *view.lock().unwrap() = Snapshot::empty(stage);
+                    }
+                    Ok(Ok(Message::Event(code @ -17..=-10))) => {
+                        let status = audio_status(code);
+                        tracing::info!(attempt, status, "talk state");
+                        view.lock().unwrap().talk = status;
                     }
                     Ok(Ok(Message::Event(code))) => {
                         reported = Some(code);
@@ -290,7 +357,10 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
                         }
                         delay = 2;
                         deadline = Duration::from_secs(10);
-                        *view.lock().unwrap() = Snapshot {
+                        let mut current = view.lock().unwrap();
+                        *current = Snapshot {
+                            talk: current.talk,
+                            commands: Some(tx.clone()),
                             status: "online",
                             frame_id: seq,
                             received_ms: SystemTime::now()

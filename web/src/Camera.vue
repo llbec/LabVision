@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from "vue";
 import { ElButton } from "element-plus";
-import { VideoCamera } from "@element-plus/icons-vue";
+import { VideoCamera, Microphone } from "@element-plus/icons-vue";
 
 const ip = ref(""),
   username = ref(""),
@@ -13,6 +13,44 @@ const state = ref("loading"),
   meta = ref(""),
   error = ref(""),
   busy = ref(false);
+const talk = ref("idle"),
+  target = ref("device"),
+  posting = ref(false),
+  talkError = ref("");
+const sending = computed(
+  () => posting.value || ["queued", "sending"].includes(talk.value),
+);
+const talkMessage: Record<string, string> = {
+  idle: "仅在点击试播后向现场发送语音。",
+  queued: "正在打开对讲通道…",
+  sending: "正在发送语音，请留意现场扬声器。",
+  sent: "语音已发送，请在现场确认是否清晰完整。",
+  unsupported: "当前 SDK 缺少对讲接口，请检查设备运行库。",
+  invalid_audio: "提示音缺失或格式不符，请检查 device/gloves.wav。",
+  start_failed: "打开对讲失败，请检查权限、通道占用和对讲目标。",
+  input_failed: "音频发送失败，请检查设备支持的音频格式。",
+  stop_failed: "释放对讲通道失败，请断开设备后重新连接。",
+  cancelled: "试播已取消。",
+};
+async function play() {
+  if (state.value !== "online" || sending.value) return;
+  posting.value = true;
+  talkError.value = "";
+  try {
+    const r = await fetch("/api/camera/talk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Lab-Vision": "camera" },
+      body: JSON.stringify(target.value),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!r.ok) talkError.value = "设备不在线或正在试播，请检查当前连接。";
+    else talk.value = "queued";
+  } catch {
+    talkError.value = "请求未确认，请先核对现场是否已播报。";
+  } finally {
+    posting.value = false;
+  }
+}
 const lastIssue = ref("");
 const messages: Record<string, string> = {
   loading: "正在检查连接",
@@ -76,6 +114,8 @@ async function poll() {
     const data = await r.json();
     if (id !== revision) return;
     state.value = data.status;
+    talk.value = data.talk;
+    if (state.value !== "online") talkError.value = "";
     if (
       [
         "network_error",
@@ -252,10 +292,71 @@ onUnmounted(() => {
         }}</small
       >
       <small v-else>{{ meta || "主码流 · TCP · 单路预览" }}</small>
+      <div class="talk">
+        <h2>语音试播</h2>
+        <p>“请注意，请佩戴好手套后再进行实验操作。”</p>
+        <div class="actions">
+          <select aria-label="对讲目标" v-model="target" :disabled="sending">
+            <option value="device">设备对讲</option>
+            <option value="channel">当前视频通道</option>
+          </select>
+          <ElButton
+            color="#147466"
+            :icon="Microphone"
+            :loading="sending"
+            :disabled="state !== 'online' || busy || sending"
+            @click="play"
+            >向现场试播</ElButton
+          >
+        </div>
+        <small
+          aria-live="polite"
+          :class="{
+            problem:
+              talkError ||
+              talk.endsWith('_failed') ||
+              ['unsupported', 'invalid_audio'].includes(talk),
+          }"
+          >{{
+            state === "online"
+              ? talkError || talkMessage[talk]
+              : "请先连接摄像头。"
+          }}</small
+        >
+      </div>
     </div>
   </div>
 </template>
 <style scoped>
+.talk {
+  border-top: 1px solid #e0e8ea;
+  margin-top: 18px;
+  padding-top: 18px;
+}
+.talk p {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.actions select {
+  border: 1px solid #cfdcdc;
+  padding: 8px;
+  border-radius: 7px;
+  background: white;
+  color: #162e36;
+  font-size: 14px;
+}
+.actions .el-button {
+  width: auto;
+}
+.talk .problem {
+  color: #ac402b;
+}
+
 .layout {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);

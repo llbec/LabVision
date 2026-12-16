@@ -23,7 +23,7 @@ int NetClient_SyncRealPlay(unsigned* stream,NetClientPara* p,int) {
     if(p->tCltInfo.m_iChannelNo!=0) return -308;
     *stream=1;
     params=*p;
-    if (params.tCltInfo.m_iStreamNO != 0) notify();
+    notify();
     return 0;
 }
 int NetClient_StopRealPlay(unsigned,int) { return 0; }
@@ -37,7 +37,48 @@ int NetClient_CapturePicData(unsigned,int,char* data,int* size) {
     if(!fp) return -1;
     *size=static_cast<int>(fread(data,1,*size,fp));
     fclose(fp);
-    if (params.tCltInfo.m_iStreamNO != 0) notify();
+    notify();
+    return 0;
+}
+}
+
+// Test-only talk channel. Check the actual packet data, timing and cleanup.
+#include <chrono>
+static bool opened;
+static int count;
+static int selected;
+static std::chrono::steady_clock::time_point began;
+static bool fail_once(const char* file) {
+    if(FILE* f=fopen(file,"r")) {
+        fclose(f);
+        remove(file);
+        return true;
+    }
+    return false;
+}
+extern "C" {
+int NetClient_SycVoiceTalkStart(unsigned* id, NetVoiceTalkPara* p,int size) {
+    if(opened || size!=sizeof(*p) || p->iLogonId!=1 || p->iDataType!=1 ||
+       (p->iChannel!=0x7fffffff && p->iChannel!=0)) return -90;
+    if(fail_once("fail_open")) return -91;
+    opened=true;
+    selected=p->iChannel;
+    *id=72;
+    count=0;
+    began=std::chrono::steady_clock::now();
+    return 0;
+}
+int NetClient_SycVoiceTalkInputData(NetVoiceTalkInput* p,int size) {
+    if(!opened || p->iLogonId!=1 || p->iChannel!=selected || size!=sizeof(*p) ||
+       p->uiDataLen!=640 || p->iEncodeFlag!=0 || !memcmp(p->pucData,"RIFF",4)) return -92;
+    if(fail_once("fail_send"))return -93;
+    ++count;
+    return 0;
+}
+int NetClient_SycVoiceTalkStop(unsigned id, void*,int) {
+    if(!opened || id!=72) return -94;
+    opened=false;
+    if(count>0 && (count!=132 || std::chrono::steady_clock::now()-began<std::chrono::seconds(5)))return -95;
     return 0;
 }
 }

@@ -152,6 +152,9 @@ fn parse_device(line: &[u8]) -> Option<(&'static str, i32)> {
     const OPS: &[&str] = &[
         "LoadLibrary",
         "Startup_V4",
+        "SycVoiceTalkStart",
+        "SycVoiceTalkInputData",
+        "SycVoiceTalkStop",
         "SyncLogon",
         "SyncRealPlay",
         "CapturePicData",

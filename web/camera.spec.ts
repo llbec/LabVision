@@ -50,6 +50,36 @@ test("camera login, preview, worker crash, recovery and disconnect", async ({
     .toBeGreaterThan(0);
   const frame = await request.get("/api/camera/frame");
   expect(Number(frame.headers()["x-frame-id"])).toBeGreaterThan(0);
+  const play = page.getByRole("button", { name: "向现场试播" });
+  await writeFile(dir + "/fail_open", "1");
+  await play.click();
+  await expect(page.getByText(/打开对讲失败/)).toBeVisible();
+  await expect(img).toBeVisible();
+  await writeFile(dir + "/fail_send", "1");
+  await play.click();
+  await expect(page.getByText(/音频发送失败/)).toBeVisible();
+  await page.getByLabel("对讲目标").selectOption("channel");
+  await play.click();
+  await expect(page.getByText(/正在发送语音/)).toBeVisible();
+  await expect(play).toBeDisabled();
+  expect(
+    (
+      await request.post("/api/camera/talk", {
+        data: JSON.stringify("device"),
+        headers: {
+          "X-Lab-Vision": "camera",
+          "Content-Type": "application/json",
+        },
+      })
+    ).status(),
+  ).toBe(409);
+  await expect
+    .poll(async () =>
+      Number((await request.get("/api/camera/frame")).headers()["x-frame-id"]),
+    )
+    .toBeGreaterThan(Number(frame.headers()["x-frame-id"]) + 3);
+  await expect(page.getByText(/语音已发送/)).toBeVisible({ timeout: 9000 });
+  await expect(play).toBeEnabled();
   await writeFile(dir + "/crash", "1");
   await expect(page.getByRole("status")).toContainText("设备进程异常");
   expect((await request.get("/api/camera/frame")).status()).toBe(204);
@@ -81,6 +111,8 @@ test("camera login, preview, worker crash, recovery and disconnect", async ({
       "-302",
       "SyncRealPlay",
       "first JPEG received",
+      "SycVoiceTalkInputData",
+      "SycVoiceTalkStop",
       "reconnect scheduled",
       "camera disconnect requested",
     ]) {
