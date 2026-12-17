@@ -1,3 +1,4 @@
+mod analysis;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -50,6 +51,8 @@ impl Login {
 
 #[derive(serde::Serialize, Clone)]
 struct Snapshot {
+    #[serde(skip)]
+    captured: std::time::Instant,
     whep: Option<String>,
     status: &'static str,
     talk: &'static str,
@@ -63,6 +66,7 @@ struct Snapshot {
 impl Snapshot {
     fn empty(status: &'static str) -> Self {
         Self {
+            captured: std::time::Instant::now(),
             whep: None,
             status,
             talk: "idle",
@@ -80,6 +84,7 @@ struct Request {
 }
 #[derive(Clone)]
 struct Camera {
+    analysis: analysis::Analysis,
     desired: watch::Sender<Option<Arc<Request>>>,
     view: View,
 }
@@ -92,7 +97,15 @@ pub fn routes() -> Router {
         .route("/api/camera", get(status).post(connect).delete(disconnect))
         .route("/api/camera/talk", post(talk))
         .route("/api/camera/frame", get(frame))
-        .with_state(Camera { desired, view })
+        .route(
+            "/api/analysis",
+            post(analysis::start).delete(analysis::stop),
+        )
+        .with_state(Camera {
+            desired,
+            view,
+            analysis: Default::default(),
+        })
         .layer(axum::extract::DefaultBodyLimit::max(2048))
 }
 
@@ -115,6 +128,7 @@ async fn connect(
         channel = login.channel,
         "camera connect requested"
     );
+    c.analysis.stop();
     c.desired.send_replace(Some(Arc::new(Request {
         packet,
         source: (login.channel == 1)
@@ -176,12 +190,23 @@ fn audio_status(code: i32) -> &'static str {
 async fn disconnect(State(c): State<Camera>, headers: HeaderMap) -> Result<StatusCode, StatusCode> {
     authorize(&headers)?;
     tracing::info!("camera disconnect requested");
+    c.analysis.stop();
     c.desired.send_replace(None);
     *c.view.lock().unwrap() = Snapshot::empty("idle");
     Ok(StatusCode::ACCEPTED)
 }
-async fn status(State(c): State<Camera>) -> Json<Snapshot> {
-    Json(c.view.lock().unwrap().clone())
+#[derive(serde::Serialize)]
+struct Status {
+    #[serde(flatten)]
+    camera: Snapshot,
+    analysis: analysis::ResultView,
+}
+async fn status(State(c): State<Camera>) -> Json<Status> {
+    let camera = c.view.lock().unwrap().clone();
+    Json(Status {
+        analysis: c.analysis.status(&camera),
+        camera,
+    })
 }
 async fn frame(State(c): State<Camera>) -> impl IntoResponse {
     let s = c.view.lock().unwrap().clone();
@@ -371,6 +396,7 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Request>>>, view: View) {
                         let whep = request.source.as_deref().and_then(|url| relay.update(url));
                         let mut current = view.lock().unwrap();
                         *current = Snapshot {
+                            captured: std::time::Instant::now(),
                             whep,
                             talk: current.talk,
                             commands: Some(tx.clone()),

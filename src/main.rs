@@ -1,4 +1,5 @@
 mod camera;
+mod detector;
 mod logging;
 mod media;
 use axum::{Json, Router, extract::State, http::header, response::Html, routing::get};
@@ -23,8 +24,28 @@ async fn health(State(start): State<Instant>) -> Json<Health> {
     })
 }
 
+fn main() -> std::io::Result<()> {
+    let mode = std::env::args_os().nth(1);
+    let check = mode.as_deref() == Some(std::ffi::OsStr::new("--check-ai"));
+    if check || mode.as_deref() == Some(std::ffi::OsStr::new("--detect-person")) {
+        let result = detector::worker(check);
+        if let Err(e) = &result {
+            eprintln!("AI_ERROR {e}");
+        }
+        // The macOS test dylib tears down a global mutex before its finalizer.
+        // Session and pipes are already dropped and output flushed by worker().
+        #[cfg(target_os = "macos")]
+        unsafe {
+            libc::_exit(i32::from(result.is_err()))
+        }
+        #[cfg(not(target_os = "macos"))]
+        return result.map_err(|_| std::io::Error::other("local detector failed"));
+    }
+    server()
+}
+
 #[tokio::main]
-async fn main() -> std::io::Result<()> {
+async fn server() -> std::io::Result<()> {
     logging::init();
     let result = run().await;
     if let Err(e) = &result {

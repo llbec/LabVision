@@ -53,6 +53,50 @@ async function play() {
     posting.value = false;
   }
 }
+const analysis = ref<{
+  state: string;
+  count?: number;
+  inference_ms?: number;
+  total_ms?: number;
+  frame_id?: number;
+}>({ state: "off" });
+const changing = ref(false),
+  analysisError = ref("");
+const enabled = computed(() => analysis.value.state !== "off");
+const detectionLabels: Record<string, string> = {
+  off: "未开启",
+  loading: "正在加载模型",
+  waiting: "等待实时画面",
+  running: "检测中",
+  missing_model: "找不到 ai/yolo11n.onnx",
+  missing_runtime: "缺少 ONNX Runtime 运行库",
+  worker_error: "检测进程启动失败",
+  vc_runtime: "请安装或修复 Microsoft Visual C++ v14 x64 运行库",
+  runtime_error: "ONNX Runtime 初始化失败，请查看日志或运行 --check-ai",
+  model_error: "无法加载 ai/yolo11n.onnx，请检查文件完整性及读取权限",
+  load_error: "检测进程未就绪，请查看日志中的退出码",
+  inference_error: "推理失败",
+  timeout: "推理超时",
+  failed: "任务已退出，请停止后重新开启",
+};
+async function toggleAnalysis() {
+  if (changing.value) return;
+  changing.value = true;
+  analysisError.value = "";
+  try {
+    const response = await fetch("/api/analysis", {
+      method: enabled.value ? "DELETE" : "POST",
+      headers: { "X-Lab-Vision": "camera" },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) throw Error();
+    analysis.value = { state: enabled.value ? "off" : "loading" };
+  } catch {
+    analysisError.value = "无法更新检测状态，请检查设备和服务连接。";
+  } finally {
+    changing.value = false;
+  }
+}
 const lastIssue = ref("");
 const messages: Record<string, string> = {
   loading: "正在检查连接",
@@ -118,6 +162,7 @@ async function poll() {
     state.value = data.status;
     endpoint.value = data.status === "online" ? data.whep || "" : "";
     talk.value = data.talk;
+    if (!changing.value) analysis.value = data.analysis ?? { state: "off" };
     if (state.value !== "online") talkError.value = "";
     if (
       [
@@ -309,6 +354,45 @@ onUnmounted(() => {
         >{{ details }}{{ !live && meta ? " · " + meta : "" }}</small
       >
       <small v-else>{{ meta || "主码流 · TCP · 单路预览" }}</small>
+      <div class="talk detection">
+        <section>
+          <h2>本地人员检测</h2>
+          <ElButton
+            :loading="changing"
+            :disabled="busy || (!enabled && state !== 'online')"
+            color="#147466"
+            @click="toggleAnalysis"
+            >{{ enabled ? "停止检测" : "开启检测" }}</ElButton
+          >
+        </section>
+        <p
+          v-if="state === 'online' && analysis.state === 'running'"
+          class="metrics"
+        >
+          <strong>{{
+            analysis.count ? "检测到 " + analysis.count + " 人" : "未检测到人"
+          }}</strong>
+          <span>模型推理 {{ analysis.inference_ms }} ms</span>
+          <span>总耗时 {{ analysis.total_ms }} ms</span>
+          <span>帧 #{{ analysis.frame_id }}</span>
+        </p>
+        <p v-else>
+          {{
+            state === "unavailable"
+              ? "服务连接中断"
+              : detectionLabels[analysis.state]
+          }}{{
+            enabled &&
+            !["loading", "waiting", "running", "failed"].includes(
+              analysis.state,
+            )
+              ? " · 自动重试中"
+              : ""
+          }}
+        </p>
+        <small>YOLO11n · CPU · 全画面 · 每秒最多 2 次</small>
+        <small v-if="analysisError" role="alert">{{ analysisError }}</small>
+      </div>
       <div class="talk">
         <h2>语音试播</h2>
         <p>“请注意，请佩戴好手套后再进行实验操作。”</p>
@@ -345,6 +429,20 @@ onUnmounted(() => {
   </div>
 </template>
 <style scoped>
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+.metrics strong {
+  color: #147466;
+  font-size: 18px;
+}
+.detection .el-button {
+  width: auto;
+}
 .talk {
   border-top: 1px solid #e0e8ea;
   margin-top: 18px;
