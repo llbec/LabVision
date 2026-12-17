@@ -1,5 +1,6 @@
 mod camera;
 mod logging;
+mod media;
 use axum::{Json, Router, extract::State, http::header, response::Html, routing::get};
 use std::{net::Ipv4Addr, time::Instant};
 
@@ -98,5 +99,9 @@ async fn run() -> std::io::Result<()> {
         .map_err(|_| std::io::Error::other("Invalid LAB_VISION_PORT"))?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     tracing::info!("LabVision http://{}/", listener.local_addr()?);
-    axum::serve(listener, app).await
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
 }

@@ -4,7 +4,7 @@ test("health, outage, recovery and narrow view", async ({ page, request }) => {
   expect(health.ok()).toBeTruthy();
   expect(await health.json()).toMatchObject({
     status: "ok",
-    version: "0.3.0",
+    version: "0.3.1",
     uptime_seconds: expect.any(Number),
   });
   await page.goto("/");

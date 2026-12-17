@@ -50,6 +50,7 @@ impl Login {
 
 #[derive(serde::Serialize, Clone)]
 struct Snapshot {
+    whep: Option<String>,
     status: &'static str,
     talk: &'static str,
     #[serde(skip)]
@@ -62,6 +63,7 @@ struct Snapshot {
 impl Snapshot {
     fn empty(status: &'static str) -> Self {
         Self {
+            whep: None,
             status,
             talk: "idle",
             commands: None,
@@ -72,9 +74,13 @@ impl Snapshot {
     }
 }
 type View = Arc<Mutex<Snapshot>>;
+struct Request {
+    packet: Vec<u8>,
+    source: Option<String>,
+}
 #[derive(Clone)]
 struct Camera {
-    desired: watch::Sender<Option<Arc<Vec<u8>>>>,
+    desired: watch::Sender<Option<Arc<Request>>>,
     view: View,
 }
 
@@ -109,7 +115,11 @@ async fn connect(
         channel = login.channel,
         "camera connect requested"
     );
-    c.desired.send_replace(Some(Arc::new(packet)));
+    c.desired.send_replace(Some(Arc::new(Request {
+        packet,
+        source: (login.channel == 1)
+            .then(|| crate::media::source(login.ip, &login.username, &login.password)),
+    })));
     Ok(StatusCode::ACCEPTED)
 }
 fn authorize(headers: &HeaderMap) -> Result<(), StatusCode> {
@@ -235,7 +245,7 @@ async fn read_message(r: &mut tokio::process::ChildStdout) -> std::io::Result<Me
     Ok(Message::Frame(data.into()))
 }
 
-async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
+async fn supervise(mut rx: watch::Receiver<Option<Arc<Request>>>, view: View) {
     let dir = std::env::current_exe()
         .unwrap()
         .parent()
@@ -247,7 +257,7 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
     let mut delay = 2;
     loop {
         let request = rx.borrow_and_update().clone();
-        let Some(packet) = request else {
+        let Some(request) = request else {
             *view.lock().unwrap() = Snapshot::empty("idle");
             if rx.changed().await.is_err() {
                 return;
@@ -292,7 +302,8 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
         let mut deadline = Duration::from_secs(35);
         let mut reported = None;
         let mut stage = "connecting";
-        let changed = if input.write_all(&packet).await.is_ok() {
+        let mut relay = crate::media::Relay::new();
+        let changed = if input.write_all(&request.packet).await.is_ok() {
             'session: loop {
                 // Preserve a partially read JPEG while writing a talk command.
                 let pending = timeout(deadline, read_message(&mut output));
@@ -357,8 +368,10 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
                         }
                         delay = 2;
                         deadline = Duration::from_secs(10);
+                        let whep = request.source.as_deref().and_then(|url| relay.update(url));
                         let mut current = view.lock().unwrap();
                         *current = Snapshot {
+                            whep,
                             talk: current.talk,
                             commands: Some(tx.clone()),
                             status: "online",
@@ -389,6 +402,7 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Vec<u8>>>>, view: View) {
         } else {
             false
         };
+        drop(relay);
         drop(output);
         drop(input);
         *view.lock().unwrap() = Snapshot::empty(if changed {

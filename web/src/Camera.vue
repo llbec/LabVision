@@ -3,6 +3,8 @@ import { ref, onMounted, onUnmounted, computed } from "vue";
 import { ElButton } from "element-plus";
 import { VideoCamera, Microphone } from "@element-plus/icons-vue";
 
+import { usePreview } from "./preview";
+const { video, endpoint, mode, live, details } = usePreview();
 const ip = ref(""),
   username = ref(""),
   password = ref(""),
@@ -114,6 +116,7 @@ async function poll() {
     const data = await r.json();
     if (id !== revision) return;
     state.value = data.status;
+    endpoint.value = data.status === "online" ? data.whep || "" : "";
     talk.value = data.talk;
     if (state.value !== "online") talkError.value = "";
     if (
@@ -130,6 +133,10 @@ async function poll() {
       lastIssue.value = messages[data.status];
     if (!active.value || data.status === "online") lastIssue.value = "";
     if (state.value !== "online") {
+      clear();
+      return;
+    }
+    if (live.value) {
       clear();
       return;
     }
@@ -153,6 +160,7 @@ async function poll() {
   } catch {
     if (id === revision) {
       clear();
+      endpoint.value = "";
       state.value = "unavailable";
     }
   } finally {
@@ -162,6 +170,7 @@ async function poll() {
 }
 async function submit(stop: boolean) {
   if (busy.value) return;
+  endpoint.value = "";
   busy.value = true;
   error.value = "";
   const id = ++revision;
@@ -272,13 +281,18 @@ onUnmounted(() => {
     <div class="preview">
       <section>
         <h2>实时预览</h2>
+        <select v-model="mode" aria-label="预览模式">
+          <option value="auto">自动 · WebRTC 优先</option>
+          <option value="jpeg">JPEG 兼容模式</option>
+        </select>
         <span :class="{ live: state === 'online' }">{{
-          frame ? "在线" : active ? "连接中" : "未连接"
+          live || frame ? "在线" : active ? "连接中" : "未连接"
         }}</span>
       </section>
       <div class="screen">
-        <img v-if="frame" :src="frame" alt="摄像头实时画面" />
-        <template v-else
+        <video v-show="live" ref="video" muted autoplay playsinline></video>
+        <img v-if="!live && frame" :src="frame" alt="摄像头实时画面" />
+        <template v-else-if="!live"
           ><VideoCamera />
           <div role="status">{{ messages[state] }}</div></template
         >
@@ -290,6 +304,9 @@ onUnmounted(() => {
             ? "可断开连接修改参数"
             : "上次异常：" + lastIssue
         }}</small
+      >
+      <small v-else-if="state === 'online'"
+        >{{ details }}{{ !live && meta ? " · " + meta : "" }}</small
       >
       <small v-else>{{ meta || "主码流 · TCP · 单路预览" }}</small>
       <div class="talk">
@@ -342,7 +359,11 @@ onUnmounted(() => {
   gap: 10px;
   flex-wrap: wrap;
 }
-.actions select {
+section {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+select {
   border: 1px solid #cfdcdc;
   padding: 8px;
   border-radius: 7px;
@@ -438,6 +459,7 @@ span {
   width: 44px;
   color: #7caaaa;
 }
+.screen video,
 .screen img {
   width: 100%;
   height: 100%;
