@@ -122,7 +122,7 @@ impl Person {
         area > 0.45 * (self.w * self.h + b.w * b.h - area)
     }
 }
-fn people(data: &[f32], n: usize) -> Result<Vec<Person>> {
+fn people(data: &[f32], n: usize, threshold: u8) -> Result<Vec<Person>> {
     if n == 0 || data.len() != 84 * n {
         return Err("invalid output".into());
     }
@@ -132,7 +132,7 @@ fn people(data: &[f32], n: usize) -> Result<Vec<Person>> {
         if !score.is_finite() {
             return Err("invalid confidence".into());
         }
-        if score < 0.4 || (5..84).any(|k| data[k * n + i] > score) {
+        if score < threshold as f32 / 100. || (5..84).any(|k| data[k * n + i] > score) {
             continue;
         }
         let (w, h) = (data[2 * n + i], data[3 * n + i]);
@@ -155,7 +155,7 @@ fn people(data: &[f32], n: usize) -> Result<Vec<Person>> {
     }
     Ok(kept)
 }
-fn detect(session: &mut Session, jpeg: &[u8], roi: Roi) -> Result<Predictions> {
+fn detect(session: &mut Session, jpeg: &[u8], roi: Roi, threshold: u8) -> Result<Predictions> {
     let (rgb, t) = preprocess(jpeg, roi)?;
     let input = Tensor::from_array(([1, 3, SIZE, SIZE], rgb))?;
     let start = Instant::now();
@@ -165,7 +165,7 @@ fn detect(session: &mut Session, jpeg: &[u8], roi: Roi) -> Result<Predictions> {
     if shape.len() != 3 || shape[0] != 1 || shape[1] != 84 {
         return Err("wrong model".into());
     }
-    let persons = people(data, shape[2] as usize)?
+    let persons = people(data, shape[2] as usize, threshold)?
         .into_iter()
         .filter_map(|p| Some((t.project(p)?, p.score)))
         .enumerate()
@@ -268,13 +268,13 @@ pub fn worker(check: bool) -> Result<()> {
         if shape.len() != 3 || shape[0] != 1 || shape[1] != 84 {
             return Err("model_output unexpected shape".into());
         }
-        people(data, shape[2] as usize)?;
+        people(data, shape[2] as usize, 40)?;
         println!("OK: ONNX Runtime CPU + YOLO11n inference");
         return Ok(());
     }
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    output.write_all(b"LV42")?;
+    output.write_all(b"LV43")?;
     output.flush()?;
     let mut header = [0; 4];
     while input.read_exact(&mut header).is_ok() {
@@ -292,9 +292,14 @@ pub fn worker(check: bool) -> Result<()> {
         if !roi.valid() {
             return Err("invalid ROI".into());
         }
+        let mut threshold = [0];
+        input.read_exact(&mut threshold)?;
+        if !(1..=99).contains(&threshold[0]) {
+            return Err("invalid threshold".into());
+        }
         let mut jpeg = vec![0; size];
         input.read_exact(&mut jpeg)?;
-        let json = serde_json::to_vec(&detect(&mut session, &jpeg, roi)?)?;
+        let json = serde_json::to_vec(&detect(&mut session, &jpeg, roi, threshold[0])?)?;
         output.write_all(&(json.len() as u32).to_le_bytes())?;
         output.write_all(&json)?;
         output.flush()?;
@@ -309,9 +314,11 @@ fn suppress_duplicates_and_other_classes() {
         0.7, 0.6,
     ]);
     data[23] = 0.95;
-    assert_eq!(people(&data, 4).unwrap().len(), 2);
-    assert_eq!(people(&[0.; 84], 1).unwrap().len(), 0);
-    assert!(people(&[], 0).is_err());
+    assert_eq!(people(&data, 4, 40).unwrap().len(), 2);
+    assert_eq!(people(&[0.; 84], 1, 40).unwrap().len(), 0);
+    assert!(people(&[], 0, 40).is_err());
+    assert_eq!(people(&data, 4, 85).unwrap().len(), 1);
+    assert!(people(&data, 4, 95).unwrap().is_empty());
 }
 
 #[test]

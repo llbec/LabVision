@@ -9,7 +9,22 @@ import {
 } from "vue";
 export type Rect = [number, number, number, number];
 export const full: Rect = [0, 0, 10000, 10000];
+export type Finding = {
+  id: number;
+  status: "worn" | "bare" | "unknown" | "review";
+  reason: string;
+  hand_boxes: Rect[];
+};
+export const labelsByStatus = {
+  worn: "已佩戴",
+  bare: "未佩戴",
+  unknown: "无法判断",
+  review: "待复核",
+};
 export interface Analysis {
+  glovesId?: number;
+  received_ms?: number;
+  findings?: Finding[];
   state: string;
   count?: number;
   inference_ms?: number;
@@ -70,7 +85,12 @@ export function useOverlay(
   // Publish a decoded image and its own predictions together. The server only
   // holds the newest frame, so a missed ID is retried with the next result.
   watch(
-    [exact, online, () => analysis.value.frame_id],
+    [
+      exact,
+      online,
+      () => analysis.value.frame_id,
+      () => analysis.value.glovesId,
+    ],
     (_, __, cleanup) => {
       const info = analysis.value;
       if (!exact.value || !online.value || !info.frame_id) {
@@ -82,7 +102,10 @@ export function useOverlay(
         obsolete = true;
       });
       const image = new Image();
-      image.src = "/api/analysis/frame/" + info.frame_id;
+      if (pair.value?.info.glovesId !== info.glovesId) pair.value = undefined;
+      image.src = info.glovesId
+        ? "/api/analysis/gloves/frame/" + info.glovesId
+        : "/api/analysis/frame/" + info.frame_id;
       image
         .decode()
         .then(() => {
@@ -165,14 +188,49 @@ export function useOverlay(
       sy = h / info.image_height;
     ctx.font = "600 12px sans-serif";
     ctx.lineWidth = 2;
-    const labels: { left: number; top: number; tw: number; label: string }[] =
-      [];
+    const labels: {
+      left: number;
+      top: number;
+      tw: number;
+      label: string;
+      color: string;
+    }[] = [];
     for (const person of info.persons ?? []) {
       const [l, t, r, b] = person.bbox.map((v, i) => v * (i % 2 ? sy : sx));
-      ctx.strokeStyle = "#54f4ce";
+      const finding = info.findings?.find((a) => a.id === person.id);
+      const color = !finding
+        ? "#054b42"
+        : finding.status === "bare"
+          ? "#b32628"
+          : finding.status === "worn"
+            ? "#087956"
+            : "#92510d";
+      ctx.strokeStyle = !finding
+        ? "#54f4ce"
+        : finding.status === "bare"
+          ? "#ff554e"
+          : finding.status === "worn"
+            ? "#54f4ce"
+            : "#ffd05e";
       ctx.strokeRect(l, t, r - l, b - t);
+      for (const box of finding?.hand_boxes ?? []) {
+        const [x1, y1, x2, y2] = box.map((v, i) => v * (i % 2 ? sy : sx));
+        ctx.strokeStyle = "#ff3838";
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.fillStyle = "rgba(245,32,32,.22)";
+        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.fillStyle = "#b32628";
+        ctx.fillRect(x1, Math.max(y1 - 18, 0), 35, 18);
+        ctx.fillStyle = "white";
+        ctx.fillText("裸手", x1 + 5, Math.max(y1 - 18, 0) + 13);
+      }
       const label =
-        "人员 " + person.id + " · " + Math.round(person.confidence * 100) + "%";
+        "人员 " +
+        person.id +
+        " · " +
+        (finding
+          ? labelsByStatus[finding.status]
+          : Math.round(person.confidence * 100) + "%");
       const tw = ctx.measureText(label).width + 12;
       const left = Math.max(0, Math.min(l, w - tw));
       const candidates = [t - 20, t - 42, b, b - 20, t, t - 64, t + 22];
@@ -188,10 +246,10 @@ export function useOverlay(
                 Math.abs(y - other.top) < 22,
             ),
         ) ?? Math.max(0, Math.min(h - 20, t - 20));
-      labels.push({ left, top, tw, label });
+      labels.push({ left, top, tw, label, color });
     }
-    for (const { left, top, tw, label } of labels) {
-      ctx.fillStyle = "#054b42";
+    for (const { left, top, tw, label, color } of labels) {
+      ctx.fillStyle = color;
       ctx.fillRect(left, top, tw, 20);
       ctx.fillStyle = "#fff";
       ctx.fillText(label, left + 6, top + 14);

@@ -1,3 +1,4 @@
+pub(super) mod vision;
 use super::*;
 use crate::detector::{Predictions, Roi};
 use std::time::Instant;
@@ -13,6 +14,7 @@ struct Control {
 }
 #[derive(Default, Copy, Clone)]
 struct Region {
+    threshold: u8,
     roi: Roi,
     revision: u64,
 }
@@ -31,6 +33,7 @@ pub(super) struct ResultView {
     pub state: &'static str,
     count: Option<u32>,
     frame_id: Option<u64>,
+    received_ms: u64,
     #[serde(flatten)]
     predictions: Option<Predictions>,
     roi: Roi,
@@ -50,6 +53,7 @@ impl ResultView {
             state,
             count: None,
             frame_id: None,
+            received_ms: 0,
             predictions: None,
             roi: Roi::default(),
             revision: 0,
@@ -67,7 +71,18 @@ impl Analysis {
         }
     }
     pub(super) fn reset(&self) {
-        *self.0.lock().unwrap() = Control::default();
+        let mut c = self.0.lock().unwrap();
+        let threshold = c.region.lock().unwrap().threshold;
+        *c = Control::default();
+        c.region.lock().unwrap().threshold = threshold;
+    }
+    pub(super) fn threshold(&self, n: u8) {
+        let control = self.0.lock().unwrap();
+        let mut region = control.region.lock().unwrap();
+        if region.threshold != n {
+            region.threshold = n;
+            region.revision += 1;
+        }
     }
     pub(super) fn status(&self, s: &Snapshot) -> ResultView {
         let control = self.0.lock().unwrap();
@@ -115,6 +130,9 @@ pub(super) async fn region(
         active.roi = roi;
         active.revision += 1;
         tracing::info!(?roi, "detection region updated");
+        drop(active);
+        drop(control);
+        c.vision.clear();
     }
     Ok(StatusCode::OK)
 }
@@ -159,6 +177,7 @@ pub(super) async fn stop(
 ) -> Result<StatusCode, StatusCode> {
     authorize(&headers)?;
     c.analysis.stop();
+    c.vision.clear();
     Ok(StatusCode::OK)
 }
 
@@ -179,6 +198,7 @@ impl Worker {
         }
         let mut child = Command::new(exe)
             .arg("--detect-person")
+            .env_remove("LAB_VISION_API_KEY")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -195,7 +215,7 @@ impl Worker {
         let input = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
         let mut header = [0; 4];
-        if output.read_exact(&mut header).await.is_err() || &header != b"LV42" {
+        if output.read_exact(&mut header).await.is_err() || &header != b"LV43" {
             let exit = timeout(Duration::from_secs(1), child.wait())
                 .await
                 .ok()
@@ -218,11 +238,17 @@ impl Worker {
             output,
         })
     }
-    async fn infer(&mut self, frame: &[u8], roi: Roi) -> std::io::Result<Predictions> {
+    async fn infer(
+        &mut self,
+        frame: &[u8],
+        roi: Roi,
+        threshold: u8,
+    ) -> std::io::Result<Predictions> {
         self.input.write_u32_le(frame.len() as u32).await?;
         for n in roi.0 {
             self.input.write_u16_le(n).await?;
         }
+        self.input.write_u8(threshold).await?;
         self.input.write_all(frame).await?;
         let len = self.output.read_u32_le().await? as usize;
         if !(1..=1024 * 1024).contains(&len) {
@@ -268,7 +294,10 @@ async fn run(view: View, result: Arc<Mutex<ResultView>>, region: Arc<Mutex<Regio
             let started = Instant::now();
             let response = timeout(
                 Duration::from_secs(5),
-                worker.as_mut().unwrap().infer(&jpeg, active.roi),
+                worker
+                    .as_mut()
+                    .unwrap()
+                    .infer(&jpeg, active.roi, active.threshold),
             )
             .await;
             match response {
@@ -292,6 +321,7 @@ async fn run(view: View, result: Arc<Mutex<ResultView>>, region: Arc<Mutex<Regio
                         state: "running",
                         count: Some(count),
                         frame_id: Some(last),
+                        received_ms: frame.received_ms,
                         predictions: Some(predictions),
                         roi: active.roi,
                         revision: active.revision,

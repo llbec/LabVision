@@ -53,8 +53,78 @@ async function play() {
     posting.value = false;
   }
 }
-import { useOverlay, full, type Analysis, type Rect } from "./overlay";
+import {
+  useOverlay,
+  full,
+  type Analysis,
+  type Rect,
+  type Finding,
+  labelsByStatus,
+} from "./overlay";
 const analysis = ref<Analysis>({ state: "off" });
+defineEmits(["settings"]);
+type Report = {
+  enabled: boolean;
+  threshold: number;
+  busy: boolean;
+  error?: string;
+  result?: {
+    id: number;
+    frame: Analysis;
+    model: string;
+    prompt_version: number;
+    usage: { input: number | null; output: number | null };
+    people: Finding[];
+    elapsed_ms: number;
+  };
+};
+const report = ref<Report>({ enabled: false, threshold: 40, busy: false }),
+  gloveView = ref(false),
+  submitting = ref(false),
+  requestError = ref("");
+const result = computed(() => report.value.result);
+const displayed = computed(() =>
+  gloveView.value && result.value
+    ? {
+        ...result.value.frame,
+        glovesId: result.value.id,
+        findings: result.value.people,
+      }
+    : analysis.value,
+);
+let pending = false;
+function selectView(view: string) {
+  gloveView.value = view === "gloves";
+  exact.value = view !== "live";
+}
+async function recognize() {
+  if (submitting.value || report.value.busy) return;
+  submitting.value = true;
+  requestError.value = "";
+  try {
+    const response = await fetch("/api/analysis/gloves", {
+      method: "POST",
+      headers: { "X-Lab-Vision": "camera" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) {
+      requestError.value = await response.text();
+      return;
+    }
+    report.value = {
+      ...report.value,
+      result: undefined,
+      busy: true,
+      error: undefined,
+    };
+    pending = true;
+  } catch {
+    requestError.value = "请求状态未知，请检查连接。";
+  } finally {
+    update++;
+    submitting.value = false;
+  }
+}
 const online = computed(() => state.value === "online" && !busy.value);
 const {
   canvas,
@@ -72,7 +142,7 @@ const {
   down,
   move,
   up,
-} = useOverlay(analysis, online, video, live);
+} = useOverlay(displayed, online, video, live);
 let update = 0;
 async function saveRegion(roi: Rect) {
   if (changing.value) return;
@@ -202,8 +272,17 @@ async function poll() {
     state.value = data.status;
     endpoint.value = data.status === "online" ? data.whep || "" : "";
     talk.value = data.talk;
-    if (!changing.value && stamp === update)
+    if (!changing.value && stamp === update) {
       analysis.value = data.analysis ?? { state: "off" };
+      if (data.gloves && !submitting.value) {
+        report.value = data.gloves;
+        if (!report.value.result) gloveView.value = false;
+        if (pending && !report.value.busy) {
+          pending = false;
+          if (report.value.result && !editing.value) selectView("gloves");
+        }
+      }
+    }
     if (state.value !== "online") talkError.value = "";
     if (
       [
@@ -370,16 +449,23 @@ onUnmounted(() => {
           <button
             :aria-pressed="!exact"
             :disabled="editing"
-            @click="exact = false"
+            @click="selectView('live')"
           >
             实时预览
           </button>
           <button
-            :aria-pressed="exact"
+            :aria-pressed="exact && !gloveView"
             :disabled="!online || !enabled || editing"
-            @click="exact = true"
+            @click="selectView('detect')"
           >
             检测画面
+          </button>
+          <button
+            :aria-pressed="gloveView && exact"
+            :disabled="!online || !result || editing"
+            @click="selectView('gloves')"
+          >
+            手套识别
           </button>
         </div>
         <select v-model="mode" aria-label="预览模式">
@@ -443,7 +529,9 @@ onUnmounted(() => {
       </div>
       <small v-if="exact && online">{{
         shown?.frame_id
-          ? "检测帧 #" + shown.frame_id + " · 标注与画面同步"
+          ? (gloveView ? "送检帧 #" : "检测帧 #") +
+            shown.frame_id +
+            " · 标注与画面同步"
           : "等待检测帧…"
       }}</small>
       <small v-else-if="lastIssue"
@@ -492,10 +580,70 @@ onUnmounted(() => {
           }}
         </p>
         <small
-          >YOLO11n · CPU · {{ cropped ? "指定区域" : "全画面" }} · 每秒最多 2
-          次</small
+          >YOLO11n · CPU · 人员阈值 {{ report.threshold }}% ·
+          {{ cropped ? "指定区域" : "全画面" }} · 每秒最多 2 次</small
         >
         <small v-if="analysisError" role="alert">{{ analysisError }}</small>
+      </div>
+      <div class="talk gloves">
+        <section>
+          <h2>手套佩戴识别</h2>
+          <button class="settings" @click="$emit('settings')">
+            阈值与提示词设置
+          </button>
+          <ElButton
+            color="#147466"
+            :loading="submitting || report.busy"
+            :disabled="
+              !online ||
+              !report.enabled ||
+              !analysis.count ||
+              editing ||
+              changing ||
+              busy
+            "
+            @click="recognize"
+            >{{ report.busy ? "识别中" : "立即识别" }}</ElButton
+          >
+        </section>
+        <small v-if="!report.enabled"
+          >请先在系统设置中配置模型并授权发送检测区域。</small
+        >
+        <small v-else>{{
+          !online || !enabled
+            ? "请连接摄像头并开启本地人员检测。"
+            : !analysis.count
+              ? "等待检测到人员，不会自动发送图片。"
+              : cropped
+                ? "点击后发送最新人员检测帧的选区，非当前历史画面。"
+                : "当前未设置区域，点击后发送最新人员检测帧的全画面。"
+        }}</small>
+        <p v-if="requestError || report.error" role="alert">
+          {{ requestError || report.error }}
+        </p>
+        <template v-if="result && online">
+          <p>
+            最近送检帧 #{{ result.frame.frame_id }} ·
+            {{
+              new Date(result.frame.received_ms!).toLocaleTimeString("zh-CN")
+            }}
+            · {{ result.model }} · 提示词 v{{ result.prompt_version }} ·
+            {{ result.elapsed_ms }} ms
+          </p>
+          <p
+            v-for="person in result.people"
+            :key="person.id"
+            :class="person.status"
+          >
+            <b>人员 {{ person.id }} · {{ labelsByStatus[person.status] }}</b
+            >　{{ person.reason }}
+          </p>
+          <small
+            >输入 {{ result.usage.input ?? "—" }} / 输出
+            {{ result.usage.output ?? "—" }} Token ·
+            结果仅供核对，不触发告警</small
+          >
+        </template>
       </div>
       <div class="talk">
         <h2>语音试播</h2>
@@ -544,8 +692,29 @@ onUnmounted(() => {
   color: #147466;
   font-size: 18px;
 }
+.gloves .el-button,
 .detection .el-button {
   width: auto;
+}
+.settings {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: #147466;
+  cursor: pointer;
+}
+.gloves p {
+  overflow-wrap: anywhere;
+}
+.bare b {
+  color: #b32628;
+}
+.worn b {
+  color: #087956;
+}
+.unknown b,
+.review b {
+  color: #92510d;
 }
 .talk {
   border-top: 1px solid #e0e8ea;

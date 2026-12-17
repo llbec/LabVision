@@ -4,7 +4,8 @@ import { ElButton } from "element-plus";
 import "element-plus/es/components/button/style/css";
 import { Refresh, Monitor, Timer, Odometer } from "@element-plus/icons-vue";
 import Camera from "./Camera.vue";
-const preview = ref(true);
+import Vision from "./Vision.vue";
+const tab = ref("camera");
 type Health = {
   version: string;
   platform: string;
@@ -74,12 +75,18 @@ onUnmounted(() => clearInterval(timer));
   </header>
   <main>
     <nav>
-      <button :aria-pressed="preview" @click="preview = true">摄像头接入</button
-      ><button :aria-pressed="!preview" @click="preview = false">
+      <button :aria-pressed="tab === 'camera'" @click="tab = 'camera'">
+        摄像头接入</button
+      ><button :aria-pressed="tab === 'health'" @click="tab = 'health'">
         服务概览
       </button>
+      <button :aria-pressed="tab === 'vision'" @click="tab = 'vision'">
+        系统设置
+      </button>
     </nav>
-    <Camera v-if="preview" />
+    <Camera v-if="tab === 'camera'" @settings="tab = 'vision'" /><Vision
+      v-else-if="tab === 'vision'"
+    />
     <template v-else>
       <section>
         <h1>服务概览</h1>
@@ -170,6 +177,7 @@ onUnmounted(() => clearInterval(timer));
 </template>
 <style>
 nav {
+  flex-wrap: wrap;
   display: flex;
   gap: 24px;
   border-bottom: 1px solid #dfe7e9;

@@ -63,3 +63,4 @@ Thumbs.db
 .vscode/
 .vs/
 *.swp
+/config/vision.toml*

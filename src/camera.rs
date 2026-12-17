@@ -1,4 +1,5 @@
 mod analysis;
+use analysis::vision;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -84,6 +85,7 @@ struct Request {
 }
 #[derive(Clone)]
 struct Camera {
+    vision: vision::Vision,
     analysis: analysis::Analysis,
     desired: watch::Sender<Option<Arc<Request>>>,
     view: View,
@@ -93,7 +95,10 @@ pub fn routes() -> Router {
     let (desired, rx) = watch::channel(None);
     let view = Arc::new(Mutex::new(Snapshot::empty("idle")));
     tokio::spawn(supervise(rx, view.clone()));
+    let analysis = analysis::Analysis::default();
+    let vision = vision::Vision::new(&analysis);
     Router::new()
+        .merge(vision::routes().layer(axum::extract::DefaultBodyLimit::max(65536)))
         .route("/api/camera", get(status).post(connect).delete(disconnect))
         .route("/api/camera/talk", post(talk))
         .route("/api/camera/frame", get(frame))
@@ -106,7 +111,8 @@ pub fn routes() -> Router {
         .with_state(Camera {
             desired,
             view,
-            analysis: Default::default(),
+            analysis,
+            vision,
         })
         .layer(axum::extract::DefaultBodyLimit::max(2048))
 }
@@ -131,6 +137,7 @@ async fn connect(
         "camera connect requested"
     );
     c.analysis.reset();
+    c.vision.clear();
     c.desired.send_replace(Some(Arc::new(Request {
         packet,
         source: (login.channel == 1)
@@ -193,6 +200,7 @@ async fn disconnect(State(c): State<Camera>, headers: HeaderMap) -> Result<Statu
     authorize(&headers)?;
     tracing::info!("camera disconnect requested");
     c.analysis.reset();
+    c.vision.clear();
     c.desired.send_replace(None);
     *c.view.lock().unwrap() = Snapshot::empty("idle");
     Ok(StatusCode::ACCEPTED)
@@ -202,11 +210,13 @@ struct Status {
     #[serde(flatten)]
     camera: Snapshot,
     analysis: analysis::ResultView,
+    gloves: vision::Report,
 }
 async fn status(State(c): State<Camera>) -> Json<Status> {
     let camera = c.view.lock().unwrap().clone();
     Json(Status {
         analysis: c.analysis.status(&camera),
+        gloves: c.vision.report(&camera),
         camera,
     })
 }
@@ -300,6 +310,7 @@ async fn supervise(mut rx: watch::Receiver<Option<Arc<Request>>>, view: View) {
         tracing::info!(attempt, "starting device worker");
         let mut cmd = Command::new(&binary);
         cmd.current_dir(&dir)
+            .env_remove("LAB_VISION_API_KEY")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

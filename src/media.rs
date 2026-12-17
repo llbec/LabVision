@@ -86,6 +86,7 @@ fn launch(source: &str) -> io::Result<(Child, String)> {
     let mut child = cmd
         .current_dir(dir)
         .arg("lab.yml")
+        .env_remove("LAB_VISION_API_KEY")
         .env("MTX_WEBRTCADDRESS", http.to_string())
         .env("MTX_WEBRTCLOCALUDPADDRESS", udp.to_string())
         .env(
