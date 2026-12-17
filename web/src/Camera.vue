@@ -53,13 +53,48 @@ async function play() {
     posting.value = false;
   }
 }
-const analysis = ref<{
-  state: string;
-  count?: number;
-  inference_ms?: number;
-  total_ms?: number;
-  frame_id?: number;
-}>({ state: "off" });
+import { useOverlay, full, type Analysis, type Rect } from "./overlay";
+const analysis = ref<Analysis>({ state: "off" });
+const online = computed(() => state.value === "online" && !busy.value);
+const {
+  canvas,
+  photo,
+  exact,
+  boxes,
+  editing,
+  draft,
+  valid,
+  cancel,
+  cropped,
+  region,
+  shown,
+  draw,
+  down,
+  move,
+  up,
+} = useOverlay(analysis, online, video, live);
+let update = 0;
+async function saveRegion(roi: Rect) {
+  if (changing.value) return;
+  changing.value = true;
+  analysisError.value = "";
+  try {
+    const r = await fetch("/api/analysis/roi", {
+      method: "PUT",
+      headers: { "X-Lab-Vision": "camera", "Content-Type": "application/json" },
+      body: JSON.stringify(roi),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!r.ok) throw Error();
+    analysis.value = { state: enabled.value ? "waiting" : "off", roi };
+    cancel();
+  } catch {
+    analysisError.value = "区域未确认，请检查连接后重试。";
+  } finally {
+    update++;
+    changing.value = false;
+  }
+}
 const changing = ref(false),
   analysisError = ref("");
 const enabled = computed(() => analysis.value.state !== "off");
@@ -90,10 +125,14 @@ async function toggleAnalysis() {
       signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) throw Error();
-    analysis.value = { state: enabled.value ? "off" : "loading" };
+    analysis.value = {
+      state: enabled.value ? "off" : "loading",
+      roi: region.value,
+    };
   } catch {
     analysisError.value = "无法更新检测状态，请检查设备和服务连接。";
   } finally {
+    update++;
     changing.value = false;
   }
 }
@@ -150,6 +189,7 @@ function clear() {
   meta.value = "";
 }
 async function poll() {
+  const stamp = update;
   const id = revision;
   try {
     const r = await fetch("/api/camera", {
@@ -162,7 +202,8 @@ async function poll() {
     state.value = data.status;
     endpoint.value = data.status === "online" ? data.whep || "" : "";
     talk.value = data.talk;
-    if (!changing.value) analysis.value = data.analysis ?? { state: "off" };
+    if (!changing.value && stamp === update)
+      analysis.value = data.analysis ?? { state: "off" };
     if (state.value !== "online") talkError.value = "";
     if (
       [
@@ -325,7 +366,22 @@ onUnmounted(() => {
     </form>
     <div class="preview">
       <section>
-        <h2>实时预览</h2>
+        <div class="switch">
+          <button
+            :aria-pressed="!exact"
+            :disabled="editing"
+            @click="exact = false"
+          >
+            实时预览
+          </button>
+          <button
+            :aria-pressed="exact"
+            :disabled="!online || !enabled || editing"
+            @click="exact = true"
+          >
+            检测画面
+          </button>
+        </div>
         <select v-model="mode" aria-label="预览模式">
           <option value="auto">自动 · WebRTC 优先</option>
           <option value="jpeg">JPEG 兼容模式</option>
@@ -335,14 +391,62 @@ onUnmounted(() => {
         }}</span>
       </section>
       <div class="screen">
-        <video v-show="live" ref="video" muted autoplay playsinline></video>
-        <img v-if="!live && frame" :src="frame" alt="摄像头实时画面" />
+        <video
+          @resize="draw"
+          v-show="live"
+          ref="video"
+          muted
+          autoplay
+          playsinline
+        ></video>
+        <img
+          ref="photo"
+          @load="draw"
+          v-if="!live && frame"
+          :src="frame"
+          alt="摄像头实时画面"
+        />
         <template v-else-if="!live"
           ><VideoCamera />
           <div role="status">{{ messages[state] }}</div></template
         >
+        <canvas
+          ref="canvas"
+          :class="{ editing }"
+          aria-label="检测区域与人员标注"
+          @pointerdown="down"
+          @pointermove="move"
+          @pointerup="up"
+          @pointercancel="cancel"
+        ></canvas>
       </div>
-      <small v-if="lastIssue"
+      <div class="tools" v-if="online">
+        <template v-if="editing">
+          <button
+            :disabled="!valid || changing"
+            @click="draft && saveRegion(draft)"
+          >
+            确认区域
+          </button>
+          <button :disabled="changing" @click="cancel">取消</button>
+          <small>在画面内拖动框选，宽高至少各占 2%</small>
+        </template>
+        <template v-else>
+          <button :disabled="changing" @click="editing = true">
+            设置检测区域
+          </button>
+          <button :disabled="!cropped || changing" @click="saveRegion(full)">
+            恢复全画面
+          </button>
+          <label><input type="checkbox" v-model="boxes" />显示人员框</label>
+        </template>
+      </div>
+      <small v-if="exact && online">{{
+        shown?.frame_id
+          ? "检测帧 #" + shown.frame_id + " · 标注与画面同步"
+          : "等待检测帧…"
+      }}</small>
+      <small v-else-if="lastIssue"
         >自动重连中 ·
         {{
           lastIssue === messages[state]
@@ -365,16 +469,13 @@ onUnmounted(() => {
             >{{ enabled ? "停止检测" : "开启检测" }}</ElButton
           >
         </section>
-        <p
-          v-if="state === 'online' && analysis.state === 'running'"
-          class="metrics"
-        >
+        <p v-if="online && shown?.state === 'running'" class="metrics">
           <strong>{{
-            analysis.count ? "检测到 " + analysis.count + " 人" : "未检测到人"
+            shown.count ? "检测到 " + shown.count + " 人" : "未检测到人"
           }}</strong>
-          <span>模型推理 {{ analysis.inference_ms }} ms</span>
-          <span>总耗时 {{ analysis.total_ms }} ms</span>
-          <span>帧 #{{ analysis.frame_id }}</span>
+          <span>模型推理 {{ shown.inference_ms }} ms</span>
+          <span>总耗时 {{ shown.total_ms }} ms</span>
+          <span>帧 #{{ shown.frame_id }}</span>
         </p>
         <p v-else>
           {{
@@ -390,7 +491,10 @@ onUnmounted(() => {
               : ""
           }}
         </p>
-        <small>YOLO11n · CPU · 全画面 · 每秒最多 2 次</small>
+        <small
+          >YOLO11n · CPU · {{ cropped ? "指定区域" : "全画面" }} · 每秒最多 2
+          次</small
+        >
         <small v-if="analysisError" role="alert">{{ analysisError }}</small>
       </div>
       <div class="talk">
@@ -539,7 +643,75 @@ span {
   color: #147466;
   background: #dcf7ed;
 }
+.tools,
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tools {
+  margin-top: 12px;
+}
+.tools small {
+  margin: 0;
+}
+.tools label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin-left: auto;
+}
+.tools input {
+  width: 16px;
+  height: 16px;
+  accent-color: #147466;
+}
+.switch {
+  background: #edf3f3;
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+.tools button,
+.switch button {
+  cursor: pointer;
+  border: 1px solid #d5e2df;
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: white;
+  color: #175b51;
+  font: inherit;
+  font-size: 13px;
+}
+.switch button {
+  background: transparent;
+  border: 0;
+}
+.switch button[aria-pressed="true"] {
+  background: #147466;
+  color: white;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.screen canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.screen canvas.editing {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
 .screen {
+  position: relative;
   margin-top: 18px;
   aspect-ratio: 16/9;
   background: #13282e;

@@ -18,6 +18,12 @@ test("WebRTC decodes live video and switches to JPEG and back", async ({
     await expect(
       page.getByText(/WebRTC · H26[45] · .* · [1-9]\d* fps/),
     ).toBeVisible();
+    if (process.env.LAB_PERSON_FIXTURE) {
+      await page.getByRole("button", { name: "开启检测" }).click();
+      await expect(page.getByText("未检测到人")).toBeVisible({
+        timeout: 10000,
+      });
+    }
     const sample = () =>
       video.evaluate((el: HTMLVideoElement) => {
         const q = el.getVideoPlaybackQuality();

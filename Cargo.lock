@@ -224,13 +224,14 @@ checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "lab-vision"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "jpeg-decoder",
  "libc",
  "ort",
  "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

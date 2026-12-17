@@ -101,6 +101,8 @@ pub fn routes() -> Router {
             "/api/analysis",
             post(analysis::start).delete(analysis::stop),
         )
+        .route("/api/analysis/roi", axum::routing::put(analysis::region))
+        .route("/api/analysis/frame/{id}", get(analysis::image))
         .with_state(Camera {
             desired,
             view,
@@ -128,7 +130,7 @@ async fn connect(
         channel = login.channel,
         "camera connect requested"
     );
-    c.analysis.stop();
+    c.analysis.reset();
     c.desired.send_replace(Some(Arc::new(Request {
         packet,
         source: (login.channel == 1)
@@ -190,7 +192,7 @@ fn audio_status(code: i32) -> &'static str {
 async fn disconnect(State(c): State<Camera>, headers: HeaderMap) -> Result<StatusCode, StatusCode> {
     authorize(&headers)?;
     tracing::info!("camera disconnect requested");
-    c.analysis.stop();
+    c.analysis.reset();
     c.desired.send_replace(None);
     *c.view.lock().unwrap() = Snapshot::empty("idle");
     Ok(StatusCode::ACCEPTED)

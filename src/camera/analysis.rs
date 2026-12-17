@@ -1,10 +1,22 @@
 use super::*;
+use crate::detector::{Predictions, Roi};
 use std::time::Instant;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
 const MAX_AGE: Duration = Duration::from_secs(3);
 #[derive(Default, Clone)]
-pub(super) struct Analysis(Arc<Mutex<Option<Job>>>);
+pub(super) struct Analysis(Arc<Mutex<Control>>);
+#[derive(Default)]
+struct Control {
+    job: Option<Job>,
+    region: Arc<Mutex<Region>>,
+}
+#[derive(Default, Copy, Clone)]
+struct Region {
+    roi: Roi,
+    revision: u64,
+}
+
 struct Job {
     task: tokio::task::JoinHandle<()>,
     result: Arc<Mutex<ResultView>>,
@@ -19,7 +31,13 @@ pub(super) struct ResultView {
     pub state: &'static str,
     count: Option<u32>,
     frame_id: Option<u64>,
-    inference_ms: Option<u32>,
+    #[serde(flatten)]
+    predictions: Option<Predictions>,
+    roi: Roi,
+    #[serde(skip)]
+    revision: u64,
+    #[serde(skip)]
+    jpeg: Option<Bytes>,
     total_ms: Option<u64>,
     #[serde(skip)]
     captured: Instant,
@@ -32,7 +50,10 @@ impl ResultView {
             state,
             count: None,
             frame_id: None,
-            inference_ms: None,
+            predictions: None,
+            roi: Roi::default(),
+            revision: 0,
+            jpeg: None,
             total_ms: None,
             captured: Instant::now(),
             session: None,
@@ -41,30 +62,74 @@ impl ResultView {
 }
 impl Analysis {
     pub(super) fn stop(&self) {
-        if self.0.lock().unwrap().take().is_some() {
+        if self.0.lock().unwrap().job.take().is_some() {
             tracing::info!("person detection stopped")
         }
     }
+    pub(super) fn reset(&self) {
+        *self.0.lock().unwrap() = Control::default();
+    }
     pub(super) fn status(&self, s: &Snapshot) -> ResultView {
-        let guard = self.0.lock().unwrap();
-        let Some(job) = guard.as_ref() else {
-            return ResultView::empty("off");
+        let control = self.0.lock().unwrap();
+        let region = *control.region.lock().unwrap();
+        let empty = |state| ResultView {
+            roi: region.roi,
+            ..ResultView::empty(state)
+        };
+        let Some(job) = &control.job else {
+            return empty("off");
         };
         if job.task.is_finished() {
-            return ResultView::empty("failed");
+            return empty("failed");
         }
         if s.status != "online" || s.captured.elapsed() > MAX_AGE {
-            return ResultView::empty("waiting");
+            return empty("waiting");
         }
-        let result = job.result.lock().unwrap().clone();
-        if let Some(tx) = &result.session
-            && (result.captured.elapsed() > MAX_AGE
+        let mut r = job.result.lock().unwrap().clone();
+        if let Some(tx) = &r.session
+            && (r.revision != region.revision
+                || r.captured.elapsed() > MAX_AGE
                 || !s.commands.as_ref().is_some_and(|c| c.same_channel(tx)))
         {
-            return ResultView::empty("waiting");
+            return empty("waiting");
         }
-        result
+        r.roi = region.roi;
+        r
     }
+}
+pub(super) async fn region(
+    State(c): State<Camera>,
+    headers: HeaderMap,
+    Json(roi): Json<Roi>,
+) -> Result<StatusCode, StatusCode> {
+    authorize(&headers)?;
+    if !roi.valid() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let control = c.analysis.0.lock().unwrap();
+    if c.view.lock().unwrap().status != "online" {
+        return Err(StatusCode::CONFLICT);
+    }
+    let mut active = control.region.lock().unwrap();
+    if active.roi != roi {
+        active.roi = roi;
+        active.revision += 1;
+        tracing::info!(?roi, "detection region updated");
+    }
+    Ok(StatusCode::OK)
+}
+pub(super) async fn image(
+    State(c): State<Camera>,
+    axum::extract::Path(id): axum::extract::Path<u64>,
+) -> impl IntoResponse {
+    let snap = c.view.lock().unwrap().clone();
+    let result = c.analysis.status(&snap);
+    if result.frame_id == Some(id)
+        && let Some(bytes) = result.jpeg
+    {
+        return ([("content-type", "image/jpeg")], bytes).into_response();
+    }
+    StatusCode::NOT_FOUND.into_response()
 }
 pub(super) async fn start(
     State(c): State<Camera>,
@@ -75,12 +140,16 @@ pub(super) async fn start(
     if c.view.lock().unwrap().status != "online" {
         return Err(StatusCode::CONFLICT);
     }
-    if guard.as_ref().is_some_and(|job| !job.task.is_finished()) {
+    if guard
+        .job
+        .as_ref()
+        .is_some_and(|job| !job.task.is_finished())
+    {
         return Ok(StatusCode::OK);
     }
     let result = Arc::new(Mutex::new(ResultView::empty("loading")));
-    let task = tokio::spawn(run(c.view.clone(), result.clone()));
-    *guard = Some(Job { task, result });
+    let task = tokio::spawn(run(c.view.clone(), result.clone(), guard.region.clone()));
+    guard.job = Some(Job { task, result });
     tracing::info!("person detection enabled model=yolo11n device=cpu");
     Ok(StatusCode::ACCEPTED)
 }
@@ -126,7 +195,7 @@ impl Worker {
         let input = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
         let mut header = [0; 4];
-        if output.read_exact(&mut header).await.is_err() || &header != b"LV41" {
+        if output.read_exact(&mut header).await.is_err() || &header != b"LV42" {
             let exit = timeout(Duration::from_secs(1), child.wait())
                 .await
                 .ok()
@@ -149,17 +218,23 @@ impl Worker {
             output,
         })
     }
-    async fn infer(&mut self, frame: &[u8]) -> std::io::Result<(u32, u32)> {
+    async fn infer(&mut self, frame: &[u8], roi: Roi) -> std::io::Result<Predictions> {
         self.input.write_u32_le(frame.len() as u32).await?;
+        for n in roi.0 {
+            self.input.write_u16_le(n).await?;
+        }
         self.input.write_all(frame).await?;
-        Ok((
-            self.output.read_u32_le().await?,
-            self.output.read_u32_le().await?,
-        ))
+        let len = self.output.read_u32_le().await? as usize;
+        if !(1..=1024 * 1024).contains(&len) {
+            return Err(std::io::Error::other("invalid prediction size"));
+        }
+        let mut buf = vec![0; len];
+        self.output.read_exact(&mut buf).await?;
+        Ok(serde_json::from_slice(&buf)?)
     }
 }
 
-async fn run(view: View, result: Arc<Mutex<ResultView>>) {
+async fn run(view: View, result: Arc<Mutex<ResultView>>, region: Arc<Mutex<Region>>) {
     let mut worker = None;
     let mut last = 0;
     let mut summary = Instant::now();
@@ -189,14 +264,17 @@ async fn run(view: View, result: Arc<Mutex<ResultView>>) {
                 }
             }
             last = frame.frame_id;
+            let active = *region.lock().unwrap();
             let started = Instant::now();
             let response = timeout(
                 Duration::from_secs(5),
-                worker.as_mut().unwrap().infer(&jpeg),
+                worker.as_mut().unwrap().infer(&jpeg, active.roi),
             )
             .await;
             match response {
-                Ok(Ok((count, ms))) => {
+                Ok(Ok(predictions)) => {
+                    let count = predictions.persons.len() as u32;
+                    let ms = predictions.inference_ms;
                     let total = started.elapsed().as_millis() as u64;
                     samples += 1;
                     if samples == 1 || summary.elapsed() >= Duration::from_secs(30) {
@@ -214,7 +292,10 @@ async fn run(view: View, result: Arc<Mutex<ResultView>>) {
                         state: "running",
                         count: Some(count),
                         frame_id: Some(last),
-                        inference_ms: Some(ms),
+                        predictions: Some(predictions),
+                        roi: active.roi,
+                        revision: active.revision,
+                        jpeg: Some(jpeg),
                         total_ms: Some(total),
                         captured: frame.captured,
                         session: frame.commands,
