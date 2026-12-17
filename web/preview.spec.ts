@@ -7,6 +7,7 @@ test("WebRTC decodes live video and switches to JPEG and back", async ({
   test.skip(!dir, "Requires isolated SDK and local RTSP fixture");
   test.setTimeout(60000);
   await page.goto("/");
+  await page.getByRole("button", { name: "设备管理", exact: true }).click();
   await page.screenshot({ type: "jpeg", path: dir + "/fixture.jpg" });
   await page.getByLabel("设备 IPv4 地址").fill("127.0.0.1");
   await page.getByLabel("用户名").fill("test");

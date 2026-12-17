@@ -1,3 +1,13 @@
+// Cargo requires three numeric components. Display the roadmap revision as the fourth.
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH"),
+    ".",
+    env!("CARGO_PKG_VERSION_PRE")
+);
 mod camera;
 mod detector;
 mod logging;
@@ -17,7 +27,7 @@ struct Health {
 async fn health(State(start): State<Instant>) -> Json<Health> {
     Json(Health {
         status: "ok",
-        version: env!("CARGO_PKG_VERSION"),
+        version: crate::VERSION,
         uptime_seconds: start.elapsed().as_secs(),
         platform: std::env::consts::OS,
         arch: std::env::consts::ARCH,
@@ -27,8 +37,9 @@ async fn health(State(start): State<Instant>) -> Json<Health> {
 fn main() -> std::io::Result<()> {
     let mode = std::env::args_os().nth(1);
     let check = mode.as_deref() == Some(std::ffi::OsStr::new("--check-ai"));
-    if check || mode.as_deref() == Some(std::ffi::OsStr::new("--detect-person")) {
-        let result = detector::worker(check);
+    let pose = mode.as_deref() == Some(std::ffi::OsStr::new("--detect-pose"));
+    if check || pose || mode.as_deref() == Some(std::ffi::OsStr::new("--detect-person")) {
+        let result = detector::worker(check, pose);
         if let Err(e) = &result {
             eprintln!("AI_ERROR {e}");
         }

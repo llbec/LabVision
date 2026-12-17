@@ -26,6 +26,7 @@ test("camera login, preview, worker crash, recovery and disconnect", async ({
   const dir = process.env.LAB_FAKE_DIR;
   test.skip(!dir, "Requires isolated fake SDK");
   await page.goto("/");
+  await page.getByRole("button", { name: "设备管理", exact: true }).click();
   await page.getByLabel("预览模式").selectOption("jpeg");
   await page.screenshot({ type: "jpeg", path: dir + "/fixture.jpg" });
   await page.getByLabel("设备 IPv4 地址").fill("127.0.0.1");

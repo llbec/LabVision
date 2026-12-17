@@ -113,6 +113,7 @@ pub fn routes() -> Router {
             "/api/analysis",
             post(analysis::start).delete(analysis::stop),
         )
+        .route("/api/analysis/pose", post(analysis::pose))
         .route("/api/analysis/roi", axum::routing::put(analysis::region))
         .route("/api/analysis/frame/{id}", get(analysis::image))
         .with_state(camera)
@@ -139,7 +140,7 @@ async fn connect(
         "camera connect requested"
     );
     c.analysis.reset();
-    c.vision.clear();
+    c.vision.reset_scope();
     c.desired.send_replace(Some(Arc::new(Request {
         packet,
         source: (login.channel == 1)
@@ -202,7 +203,7 @@ async fn disconnect(State(c): State<Camera>, headers: HeaderMap) -> Result<Statu
     authorize(&headers)?;
     tracing::info!("camera disconnect requested");
     c.analysis.reset();
-    c.vision.clear();
+    c.vision.reset_scope();
     c.desired.send_replace(None);
     *c.view.lock().unwrap() = Snapshot::empty("idle");
     Ok(StatusCode::ACCEPTED)

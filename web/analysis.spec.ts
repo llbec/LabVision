@@ -22,6 +22,7 @@ test("local YOLO processes new SDK frames, pauses on loss and resets on disconne
     sample = process.env.LAB_PERSON_FIXTURE;
   test.skip(!dir || !sample, "Requires fake SDK, local model and people image");
   await page.goto("/");
+  await page.getByRole("button", { name: "设备管理", exact: true }).click();
   const target = dir + "/fixture.jpg";
   await page.screenshot({ path: target, type: "jpeg" });
   await page.getByLabel("设备 IPv4 地址").fill("127.0.0.1");
@@ -59,6 +60,7 @@ test("missing model keeps preview available", async ({ page }) => {
   const dir = process.env.LAB_NO_MODEL_DIR;
   test.skip(!dir, "Requires an isolated runtime without the model");
   await page.goto("/");
+  await page.getByRole("button", { name: "设备管理", exact: true }).click();
   await page.screenshot({ path: dir + "/fixture.jpg", type: "jpeg" });
   await page.getByLabel("设备 IPv4 地址").fill("127.0.0.1");
   await page.getByLabel("用户名").fill("test");
@@ -80,6 +82,7 @@ test("region editing and matching inference frames", async ({
   const api = async () =>
     (await (await request.get("/api/camera")).json()).analysis;
   await page.goto("/");
+  await page.getByRole("button", { name: "设备管理", exact: true }).click();
   await copyFile(sample!, dir + "/fixture.jpg");
   await page.getByLabel("预览模式").selectOption("jpeg");
   await page.getByLabel("设备 IPv4 地址").fill("127.0.0.1");
@@ -124,6 +127,7 @@ test("region editing and matching inference frames", async ({
     await page.setViewportSize({ width: 960, height: 760 });
     await expect.poll(marks).toBeGreaterThan(30);
     await click("设置检测区域");
+    await canvas.scrollIntoViewIfNeeded();
     const box = (await canvas.boundingBox())!;
     const width = box.height * 0.75;
     const mid = box.x + box.width / 2;

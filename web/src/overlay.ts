@@ -12,6 +12,9 @@ export const full: Rect = [0, 0, 10000, 10000];
 export type Finding = {
   id: number;
   status: "worn" | "bare" | "unknown" | "review";
+  decision?: "violation" | "safe" | "exempt" | "review";
+  activity?: string;
+  activity_reason?: string;
   reason: string;
   hand_boxes: Rect[];
 };
@@ -200,18 +203,22 @@ export function useOverlay(
       const finding = info.findings?.find((a) => a.id === person.id);
       const color = !finding
         ? "#054b42"
-        : finding.status === "bare"
-          ? "#b32628"
-          : finding.status === "worn"
-            ? "#087956"
-            : "#92510d";
+        : finding.decision === "exempt"
+          ? "#2976dd"
+          : finding.status === "bare"
+            ? "#b32628"
+            : finding.status === "worn"
+              ? "#087956"
+              : "#92510d";
       ctx.strokeStyle = !finding
         ? "#54f4ce"
-        : finding.status === "bare"
-          ? "#ff554e"
-          : finding.status === "worn"
-            ? "#54f4ce"
-            : "#ffd05e";
+        : finding.decision === "exempt"
+          ? "#2976dd"
+          : finding.status === "bare"
+            ? "#ff554e"
+            : finding.status === "worn"
+              ? "#54f4ce"
+              : "#ffd05e";
       ctx.strokeRect(l, t, r - l, b - t);
       for (const box of finding?.hand_boxes ?? []) {
         const [x1, y1, x2, y2] = box.map((v, i) => v * (i % 2 ? sy : sx));

@@ -38,6 +38,8 @@ test("threshold, prompt, single-shot upload and stale result handling", async ({
         status: id === 1 ? "bare" : "worn",
         hand_boxes: id === 1 ? [[x - 12, y - 10, x + 12, y + 10]] : [],
         reason: "测试返回",
+        activity: "experiment",
+        activity_reason: "操作器材",
       };
     });
     await new Promise((done) => setTimeout(done, delay));
@@ -60,12 +62,16 @@ test("threshold, prompt, single-shot upload and stale result handling", async ({
     await page.goto("/");
     await button("系统设置").click();
     await page.getByLabel("阈值百分比").fill("99");
+    await button("视觉模型").click();
     await page
       .getByLabel("API Base URL")
       .fill("http://127.0.0.1:" + port + "/v1");
     await page.getByLabel("API Key", { exact: true }).fill("mock-secret");
     await page.getByLabel(/允许手动/).check();
+    await button("提示词管理").click();
     await page.getByLabel("手套识别提示词").fill("验证提示词");
+    await button("预警策略").click();
+    await page.getByLabel("开启自动预警").check();
     await button("保存设置").click();
     await expect(page.getByText(/已保存。/)).toBeVisible();
     expect(
@@ -79,11 +85,12 @@ test("threshold, prompt, single-shot upload and stale result handling", async ({
     expect(calls[0].body.messages[0].content).toContain("验证提示词");
     expect(calls[0].url).toBe("/v1/chat/completions");
     expect(calls[0].auth).toBe("Bearer mock-secret");
+    await button("提示词管理").click();
     await button("恢复默认提示词").click();
     await expect(page.getByLabel("手套识别提示词")).not.toHaveValue(
       "验证提示词",
     );
-    await button("摄像头接入").click();
+    await button("设备管理").click();
     await copyFile(
       process.env.LAB_PERSON_FIXTURE!,
       dir + "/device/fixture.jpg",
@@ -94,28 +101,32 @@ test("threshold, prompt, single-shot upload and stale result handling", async ({
     await page.getByLabel("密码").fill("test");
     await button("连接摄像头").click();
     await button("开启检测").click();
+    await button("实时监控").click();
     await expect(page.getByText("未检测到人")).toBeVisible({ timeout: 10000 });
     await expect(button("立即识别")).toBeDisabled();
     expect(
       (await request.post("/api/analysis/gloves", { headers })).status(),
     ).toBe(400);
     expect(calls.length).toBe(1);
-    await button("阈值与提示词设置").click();
+    await button("分析设置").click();
     await expect(page.getByLabel("手套识别提示词")).toHaveValue("验证提示词");
     await button("恢复 40%").click();
     await button("保存设置").click();
     await expect(page.getByText(/已保存。/)).toBeVisible();
-    await button("摄像头接入").click();
+    await button("实时监控").click();
     await expect(button("立即识别")).toBeEnabled();
     await button("立即识别").click();
     await expect(page.getByText("人员 1 · 未佩戴")).toBeVisible();
     await expect(button("手套识别")).toHaveAttribute("aria-pressed", "true");
+    await page.getByText("分析详情").click();
     await expect(page.getByText(/输入 123/)).toBeVisible();
     expect(calls.length).toBe(2);
     expect(calls[1].body.messages[1].content[0].image_url.url).toMatch(
       /^data:image\/jpeg;base64,/,
     );
     const result = (await camera()).gloves.result;
+    expect(result.people[0].decision).toBe("violation");
+    expect((await camera()).gloves.alert.pending).toBe(0);
     expect(result.people[0].hand_boxes.length).toBe(1);
     expect(
       (await request.get("/api/analysis/gloves/frame/" + result.id)).status(),

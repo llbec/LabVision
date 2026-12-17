@@ -2,10 +2,26 @@
 import { ref, onMounted, onUnmounted } from "vue";
 import { ElButton } from "element-plus";
 import "element-plus/es/components/button/style/css";
-import { Refresh, Monitor, Timer, Odometer } from "@element-plus/icons-vue";
+import {
+  VideoCamera,
+  Setting,
+  Expand,
+  Fold,
+  Refresh,
+  Monitor,
+  Timer,
+  Odometer,
+} from "@element-plus/icons-vue";
 import Camera from "./Camera.vue";
 import Vision from "./Vision.vue";
 const tab = ref("camera");
+const collapsed = ref(false);
+const menu = [
+  { id: "camera", name: "实时监控", icon: Monitor },
+  { id: "device", name: "设备管理", icon: VideoCamera },
+  { id: "vision", name: "系统设置", icon: Setting },
+  { id: "health", name: "系统状态", icon: Odometer },
+];
 type Health = {
   version: string;
   platform: string;
@@ -73,130 +89,127 @@ onUnmounted(() => clearInterval(timer));
       <code v-if="info">v{{ info.version }}</code>
     </div>
   </header>
-  <main>
-    <nav>
-      <button :aria-pressed="tab === 'camera'" @click="tab = 'camera'">
-        摄像头接入</button
-      ><button :aria-pressed="tab === 'health'" @click="tab = 'health'">
-        服务概览
+  <main :class="{ collapsed }">
+    <nav aria-label="主导航">
+      <button
+        class="collapse"
+        aria-label="折叠或展开导航"
+        @click="collapsed = !collapsed"
+      >
+        <component :is="collapsed ? Expand : Fold" />
       </button>
-      <button :aria-pressed="tab === 'vision'" @click="tab = 'vision'">
-        系统设置
+      <button
+        v-for="item in menu"
+        :key="item.id"
+        :aria-label="item.name"
+        :title="item.name"
+        :aria-pressed="tab === item.id"
+        @click="tab = item.id"
+      >
+        <component :is="item.icon" /><span>{{ item.name }}</span>
       </button>
     </nav>
-    <Camera v-if="tab === 'camera'" @settings="tab = 'vision'" /><Vision
-      v-else-if="tab === 'vision'"
-    />
-    <template v-else>
-      <section>
-        <h1>服务概览</h1>
-        <ElButton :icon="Refresh" :loading="busy" @click="check"
-          >立即检查</ElButton
-        >
+    <div class="workspace">
+      <section class="page-title">
+        <h1>{{ menu.find((item) => item.id === tab)?.name }}</h1>
+        <small :class="{ healthy: info }">{{
+          info ? "● 服务在线" : checked ? "● 服务异常" : "连接中"
+        }}</small>
       </section>
-      <article :class="{ error: !info && checked }">
-        <div aria-live="polite">
-          <b>{{
-            info ? "服务运行正常" : checked ? "服务连接异常" : "正在连接服务"
-          }}</b>
-          <p>
-            {{
-              info
-                ? "管理后台已连接至业务服务"
-                : checked
-                  ? "请检查服务进程与网络连接，系统将自动重试。"
-                  : "正在检查业务服务状态…"
-            }}
-          </p>
-        </div>
-        <svg
-          width="240"
-          height="68"
-          viewBox="0 0 240 68"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path
-            :d="
-              info
-                ? 'M0 36H72L83 21L99 59L117 5L133 47L144 36H230'
-                : 'M0 36H230'
-            "
-            stroke="currentColor"
-            stroke-width="3"
-          />
-          <circle cx="230" cy="36" r="6" fill="currentColor" />
-        </svg>
-      </article>
-      <div class="grid">
-        <div>
-          <label><Timer />持续运行时间</label
-          ><strong>{{ info ? duration(info.uptime_seconds) : "—" }}</strong>
-        </div>
-        <div>
-          <label><Odometer />接口响应时间</label
-          ><strong>{{ info ? samples.at(-1) + " ms" : "—" }}</strong>
-        </div>
-        <div>
-          <label><Monitor />运行平台</label
-          ><strong>{{ info ? info.platform + " / " + info.arch : "—" }}</strong>
-        </div>
-      </div>
-      <aside>
+      <Camera :page="tab" @device="tab = 'device'" @settings="tab = 'vision'" />
+      <Vision v-if="tab === 'vision'" />
+      <template v-if="tab === 'health'">
         <section>
-          <h2>健康检查记录</h2>
-          <small>每 5 秒检查一次</small>
+          <h1>服务概览</h1>
+          <ElButton :icon="Refresh" :loading="busy" @click="check"
+            >立即检查</ElButton
+          >
         </section>
-        <div class="bars">
-          <i
-            v-for="n in 40"
-            :key="n"
-            :class="{
-              up: typeof samples[n - 1] === 'number',
-              down: samples[n - 1] === null,
-            }"
-            :title="
-              samples[n - 1] === undefined
-                ? '暂无记录'
-                : samples[n - 1] === null
-                  ? '异常'
-                  : samples[n - 1] + ' ms'
-            "
-          ></i>
+        <article :class="{ error: !info && checked }">
+          <div aria-live="polite">
+            <b>{{
+              info ? "服务运行正常" : checked ? "服务连接异常" : "正在连接服务"
+            }}</b>
+            <p>
+              {{
+                info
+                  ? "管理后台已连接至业务服务"
+                  : checked
+                    ? "请检查服务进程与网络连接，系统将自动重试。"
+                    : "正在检查业务服务状态…"
+              }}
+            </p>
+          </div>
+          <svg
+            width="240"
+            height="68"
+            viewBox="0 0 240 68"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              :d="
+                info
+                  ? 'M0 36H72L83 21L99 59L117 5L133 47L144 36H230'
+                  : 'M0 36H230'
+              "
+              stroke="currentColor"
+              stroke-width="3"
+            />
+            <circle cx="230" cy="36" r="6" fill="currentColor" />
+          </svg>
+        </article>
+        <div class="grid">
+          <div>
+            <label><Timer />持续运行时间</label
+            ><strong>{{ info ? duration(info.uptime_seconds) : "—" }}</strong>
+          </div>
+          <div>
+            <label><Odometer />接口响应时间</label
+            ><strong>{{ info ? samples.at(-1) + " ms" : "—" }}</strong>
+          </div>
+          <div>
+            <label><Monitor />运行平台</label
+            ><strong>{{
+              info ? info.platform + " / " + info.arch : "—"
+            }}</strong>
+          </div>
         </div>
-        <section>
-          <small
-            >正常 {{ samples.filter((s) => s !== null).length }}　异常
-            {{ samples.filter((s) => s === null).length }}</small
-          ><small>最近检查 {{ checked || "—" }}</small>
-        </section>
-      </aside>
-      <footer>GET /api/health　·　仅显示本页最近 40 次检查结果</footer>
-    </template>
+        <aside>
+          <section>
+            <h2>健康检查记录</h2>
+            <small>每 5 秒检查一次</small>
+          </section>
+          <div class="bars">
+            <i
+              v-for="n in 40"
+              :key="n"
+              :class="{
+                up: typeof samples[n - 1] === 'number',
+                down: samples[n - 1] === null,
+              }"
+              :title="
+                samples[n - 1] === undefined
+                  ? '暂无记录'
+                  : samples[n - 1] === null
+                    ? '异常'
+                    : samples[n - 1] + ' ms'
+              "
+            ></i>
+          </div>
+          <section>
+            <small
+              >正常 {{ samples.filter((s) => s !== null).length }}　异常
+              {{ samples.filter((s) => s === null).length }}</small
+            ><small>最近检查 {{ checked || "—" }}</small>
+          </section>
+        </aside>
+        <footer>GET /api/health　·　仅显示本页最近 40 次检查结果</footer>
+      </template>
+    </div>
   </main>
 </template>
 <style>
-nav {
-  flex-wrap: wrap;
-  display: flex;
-  gap: 24px;
-  border-bottom: 1px solid #dfe7e9;
-  margin-bottom: 22px;
-}
-nav button {
-  background: none;
-  font: inherit;
-  font-weight: 600;
-  color: #627580;
-  border: 0;
-  border-bottom: 3px solid transparent;
-  padding: 0 2px 12px;
-  cursor: pointer;
-}
-nav button[aria-pressed="true"] {
-  border-color: #147466;
-  color: #147466;
-}
 * {
   box-sizing: border-box;
 }
@@ -268,17 +281,17 @@ article.error {
   background: #803639;
   color: #ffd3c3;
 }
-b {
+article b {
   font-size: 23px;
   color: white;
 }
-b:before {
+article b:before {
   content: "●";
   color: currentColor;
   font-size: 14px;
   margin-right: 12px;
 }
-p {
+article p {
   color: #fffe;
   margin: 8px 0 0;
 }
@@ -307,7 +320,7 @@ label svg {
   gap: 4px;
   margin: 27px 0 14px;
 }
-i {
+.bars i {
   height: 34px;
   background: #edf1f2;
   flex: 1;
@@ -351,6 +364,110 @@ footer {
   }
   main {
     padding: 10px 0;
+  }
+}
+
+body {
+  margin: 0;
+  background: #f3f6fa;
+  color: #182e48;
+}
+header div,
+main {
+  width: 100%;
+  max-width: 2000px;
+}
+header div {
+  padding: 0 24px;
+  height: 58px;
+}
+header rect {
+  fill: #235cc7;
+}
+code {
+  background: #eef4ff;
+  color: #235cc7;
+}
+main {
+  display: grid;
+  grid-template-columns: 178px minmax(0, 1fr);
+  padding: 0;
+}
+nav {
+  padding: 16px 10px;
+  background: white;
+  min-height: calc(100vh - 59px);
+  border-right: 1px solid #dde5ee;
+}
+nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  background: transparent;
+  color: #51667d;
+  width: 100%;
+  border: 0;
+  padding: 14px;
+  font: inherit;
+  border-radius: 8px;
+  margin-bottom: 5px;
+}
+nav svg {
+  width: 19px;
+  height: 19px;
+}
+nav button:hover {
+  background: #f3f6fa;
+}
+nav button[aria-pressed="true"] {
+  color: #1955bb;
+  background: #eaf2ff;
+  font-weight: 600;
+}
+.workspace {
+  padding: 18px 24px;
+  min-width: 0;
+}
+.page-title {
+  margin-bottom: 14px;
+}
+.page-title h1 {
+  font-size: 21px;
+  margin: 0;
+}
+.healthy {
+  color: #087956;
+}
+@media (min-width: 961px) {
+  main.collapsed {
+    grid-template-columns: 70px minmax(0, 1fr);
+  }
+  .collapsed nav span {
+    display: none;
+  }
+}
+@media (max-width: 960px) {
+  main {
+    display: block;
+  }
+  nav {
+    display: flex;
+    padding: 5px;
+    min-height: 0;
+  }
+  nav button {
+    justify-content: center;
+    font-size: 13px;
+    padding: 10px 0;
+    margin: 0;
+  }
+  nav .collapse,
+  nav svg {
+    display: none;
+  }
+  .workspace {
+    padding: 12px;
   }
 }
 </style>

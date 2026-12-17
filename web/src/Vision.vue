@@ -1,6 +1,20 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
+const panel = ref(0);
+const tabs = ["人员检测", "视觉模型", "提示词管理", "预警策略"];
+const defaults = () => ({
+  enabled: false,
+  trigger: 2,
+  recovery: 3,
+  absence_seconds: 15,
+});
+const fields = [
+  ["trigger", "连续违规确认次数", 1, 100],
+  ["recovery", "连续恢复确认次数", 1, 100],
+  ["absence_seconds", "无人自动解除时间（秒）", 1, 3600],
+] as const;
 type Config = {
+  alert: ReturnType<typeof defaults>;
   threshold: number;
   enabled: boolean;
   base_url: string;
@@ -32,6 +46,13 @@ const headers = {
   "X-Lab-Vision": "camera",
   "Content-Type": "application/json",
 };
+function reveal(e: Event) {
+  const target = e.target as HTMLElement;
+  const panels = target.closest("fieldset")?.querySelectorAll(".panel");
+  panels?.forEach((el, i) => {
+    if (el.contains(target)) panel.value = i;
+  });
+}
 async function load() {
   const response = await fetch("/api/vision/config", { cache: "no-store" });
   if (!response.ok) throw Error("配置读取失败");
@@ -99,8 +120,19 @@ async function submit(test = false) {
 </script>
 <template>
   <form v-if="cfg" @submit.prevent="submit()">
-    <fieldset :disabled="busy">
-      <div class="panel">
+    <div class="tabs">
+      <button
+        type="button"
+        v-for="(label, i) in tabs"
+        :key="label"
+        :aria-pressed="panel === i"
+        @click="panel = i"
+      >
+        {{ label }}
+      </button>
+    </div>
+    <fieldset @invalid.capture="reveal" :disabled="busy">
+      <div class="panel" v-show="panel === 0">
         <h2>本地人员检测</h2>
         <label for="sensitivity"
           >人员置信度阈值 <b>{{ cfg.threshold }}%</b></label
@@ -125,7 +157,7 @@ async function submit(test = false) {
           低于阈值的人员不计入人数，也不送检。调低可减少漏检，调高可减少误检。无需配置云端即可保存。
         </p>
       </div>
-      <div class="panel">
+      <div class="panel" v-show="panel === 1">
         <h2>视觉模型</h2>
         <label class="toggle"
           ><input
@@ -173,7 +205,7 @@ async function submit(test = false) {
         >
         <p>页面输入的密钥仅保留到服务退出。变更服务地址需重新输入密钥。</p>
         <label
-          >持续分析间隔（秒）<input
+          >抽帧间隔（秒）<input
             type="number"
             v-model.number="cfg.interval_seconds"
             required
@@ -238,7 +270,7 @@ async function submit(test = false) {
           </p>
         </details>
       </div>
-      <div class="panel">
+      <div class="panel" v-show="panel === 2">
         <div class="row">
           <h2>手套识别提示词 · v{{ cfg.prompt_version }}</h2>
           <button type="button" @click="cfg.prompt = preset">
@@ -258,6 +290,44 @@ async function submit(test = false) {
           {{ cfg.prompt.length }} / 4000　Ctrl / ⌘ + Enter
           保存设置。可补充手套颜色、材质和现场判断依据。人员编号、坐标规范和
           JSON 输出格式由服务自动附加。
+        </p>
+      </div>
+      <div class="panel" v-show="panel === 3">
+        <div class="row">
+          <h2>自动预警</h2>
+          <button type="button" @click="cfg.alert = defaults()">
+            恢复默认策略
+          </button>
+        </div>
+        <label class="toggle"
+          ><input
+            type="checkbox"
+            v-model="cfg.alert.enabled"
+          />开启自动预警</label
+        >
+        <p>
+          仅持续分析参与预警，立即识别用于核对。关闭预警会结束当前事件。当前版本不会自动播报。
+        </p>
+        <div class="rules">
+          <label v-for="[key, label, min, max] in fields" :key="key"
+            >{{ label }}
+            <input
+              required
+              type="number"
+              :min="min"
+              :max="max"
+              v-model.number="cfg.alert[key]"
+            />
+          </label>
+        </div>
+        <p>
+          当前抽帧间隔为
+          {{ cfg.interval_seconds }}
+          秒，可在视觉模型中修改。连续违规确认次数按不同的送检帧累计。
+        </p>
+        <h2>违规规则</h2>
+        <p>
+          裸手仅操作电脑时豁免，同时操作实验器材时不豁免。多人分别判断，任一人明确违规即累计一次。待复核或断流会中断连续计数，保留已有预警。
         </p>
       </div>
       <div class="bar">
@@ -334,7 +404,7 @@ button {
   border: 1px solid #cbdad8;
   padding: 10px;
   min-width: 0;
-  accent-color: #147466;
+  accent-color: #235cc7;
   color: #183e38;
   background: white;
 }
@@ -365,9 +435,9 @@ button:disabled {
   cursor: default;
 }
 .save {
-  background: #147466;
+  background: #235cc7;
   color: white;
-  border-color: #147466;
+  border-color: #235cc7;
 }
 p,
 summary {
@@ -376,11 +446,29 @@ summary {
   line-height: 1.7;
 }
 .notice {
-  color: #147466;
+  color: #235cc7;
   font-size: 14px;
   padding-bottom: 20px;
 }
 .failure {
   color: #b13727;
+}
+.tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.tabs button[aria-pressed="true"] {
+  background: #235cc7;
+  color: white;
+}
+.rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+.rules label {
+  display: grid;
 }
 </style>

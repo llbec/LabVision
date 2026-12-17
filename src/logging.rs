@@ -115,7 +115,7 @@ pub fn init() {
                 .with_writer(Mutex::new(Output(sink))),
         )
         .init();
-    tracing::info!(version=env!("CARGO_PKG_VERSION"),pid=std::process::id(),%level,file_logging=enabled, directory=%dir.display(),"service starting");
+    tracing::info!(version=crate::VERSION,pid=std::process::id(),%level,file_logging=enabled, directory=%dir.display(),"service starting");
 }
 
 #[cfg(test)]

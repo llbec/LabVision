@@ -20,6 +20,7 @@ struct Region {
 }
 
 struct Job {
+    pose: Arc<tokio::sync::Mutex<Option<Worker>>>,
     task: tokio::task::JoinHandle<()>,
     result: Arc<Mutex<ResultView>>,
 }
@@ -132,7 +133,7 @@ pub(super) async fn region(
         tracing::info!(?roi, "detection region updated");
         drop(active);
         drop(control);
-        c.vision.clear();
+        c.vision.reset_scope();
     }
     Ok(StatusCode::OK)
 }
@@ -167,7 +168,11 @@ pub(super) async fn start(
     }
     let result = Arc::new(Mutex::new(ResultView::empty("loading")));
     let task = tokio::spawn(run(c.view.clone(), result.clone(), guard.region.clone()));
-    guard.job = Some(Job { task, result });
+    guard.job = Some(Job {
+        task,
+        result,
+        pose: Default::default(),
+    });
     tracing::info!("person detection enabled model=yolo11n device=cpu");
     Ok(StatusCode::ACCEPTED)
 }
@@ -181,23 +186,120 @@ pub(super) async fn stop(
     Ok(StatusCode::OK)
 }
 
+// Keep Pose optional and independent from the worker used for alerts.
+// Taking the worker out of the slot also discards a half-read pipe on cancellation.
+pub(super) async fn pose(
+    State(c): State<Camera>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    authorize(&headers)?;
+    let slot = {
+        let control = c.analysis.0.lock().unwrap();
+        control
+            .job
+            .as_ref()
+            .ok_or(StatusCode::CONFLICT)?
+            .pose
+            .clone()
+    };
+    let mut guard = slot.try_lock().map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let mut worker = match guard.take() {
+        Some(w) => w,
+        None => timeout(Duration::from_secs(15), Worker::open(true))
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+            .map_err(|state| {
+                tracing::warn!(state, "pose initialization failed");
+                if state == "missing_model" {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            })?,
+    };
+    let snap = c.view.lock().unwrap().clone();
+    let frame = c.analysis.status(&snap);
+    let threshold = c
+        .analysis
+        .0
+        .lock()
+        .unwrap()
+        .region
+        .lock()
+        .unwrap()
+        .threshold;
+    let (Some(jpeg), Some(predictions)) = (&frame.jpeg, &frame.predictions) else {
+        *guard = Some(worker);
+        return Err(StatusCode::CONFLICT);
+    };
+    let mut output = timeout(
+        Duration::from_secs(5),
+        worker.infer::<crate::detector::pose::Poses>(jpeg, frame.roi, threshold),
+    )
+    .await
+    .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+    .map_err(|e| {
+        tracing::warn!(error=%e,"pose inference failed");
+        StatusCode::BAD_GATEWAY
+    })?;
+    *guard = Some(worker);
+    let current = c.view.lock().unwrap().clone();
+    let latest = c.analysis.status(&current);
+    let same_job = c
+        .analysis
+        .0
+        .lock()
+        .unwrap()
+        .job
+        .as_ref()
+        .is_some_and(|job| Arc::ptr_eq(&slot, &job.pose));
+    if !same_job
+        || frame.captured.elapsed() > MAX_AGE
+        || latest.state != "running"
+        || latest.revision != frame.revision
+        || !frame
+            .session
+            .as_ref()
+            .zip(current.commands.as_ref())
+            .is_some_and(|(a, b)| a.same_channel(b))
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    output.associate(&predictions.persons);
+    Ok(Json(
+        serde_json::json!({"frame":frame,"pose":output,"jpeg":STANDARD.encode(jpeg)}),
+    ))
+}
+
 struct Worker {
     _child: Child,
     input: ChildStdin,
     output: ChildStdout,
 }
 impl Worker {
-    async fn open() -> Result<Self, &'static str> {
+    async fn open(pose: bool) -> Result<Self, &'static str> {
         let exe = std::env::current_exe().map_err(|_| "worker_error")?;
         let dir = exe.parent().unwrap().join("ai");
-        if !dir.join("yolo11n.onnx").is_file() {
+        if !dir
+            .join(if pose {
+                "yolo11n-pose.onnx"
+            } else {
+                "yolo11n.onnx"
+            })
+            .is_file()
+        {
             return Err("missing_model");
         }
         if !dir.join(crate::detector::library()).is_file() {
             return Err("missing_runtime");
         }
         let mut child = Command::new(exe)
-            .arg("--detect-person")
+            .arg(if pose {
+                "--detect-pose"
+            } else {
+                "--detect-person"
+            })
             .env_remove("LAB_VISION_API_KEY")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -238,12 +340,12 @@ impl Worker {
             output,
         })
     }
-    async fn infer(
+    async fn infer<T: serde::de::DeserializeOwned>(
         &mut self,
         frame: &[u8],
         roi: Roi,
         threshold: u8,
-    ) -> std::io::Result<Predictions> {
+    ) -> std::io::Result<T> {
         self.input.write_u32_le(frame.len() as u32).await?;
         for n in roi.0 {
             self.input.write_u16_le(n).await?;
@@ -273,7 +375,7 @@ async fn run(view: View, result: Arc<Mutex<ResultView>>, region: Arc<Mutex<Regio
         {
             if worker.is_none() {
                 *result.lock().unwrap() = ResultView::empty("loading");
-                match timeout(Duration::from_secs(15), Worker::open())
+                match timeout(Duration::from_secs(15), Worker::open(false))
                     .await
                     .unwrap_or(Err("timeout"))
                 {
@@ -297,7 +399,7 @@ async fn run(view: View, result: Arc<Mutex<ResultView>>, region: Arc<Mutex<Regio
                 worker
                     .as_mut()
                     .unwrap()
-                    .infer(&jpeg, active.roi, active.threshold),
+                    .infer::<Predictions>(&jpeg, active.roi, active.threshold),
             )
             .await;
             match response {

@@ -4,6 +4,7 @@ use ort::{session::Session, value::Tensor};
 use std::io::{self, Read, Write};
 use std::time::Instant;
 
+pub(crate) mod pose;
 const SIZE: usize = 640;
 const AREA: usize = SIZE * SIZE;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -56,13 +57,14 @@ impl Transform {
             scaled,
         }
     }
+    fn axis(&self, v: f32, k: usize) -> f32 {
+        let s = self.scaled[k];
+        let fraction = ((v - ((SIZE - s) / 2) as f32) / s as f32).clamp(0., 1.);
+        (self.crop[k] as f32 + fraction * self.crop[k + 2] as f32) * self.original[k] as f32
+            / self.decoded[k] as f32
+    }
     fn project(&self, p: Person) -> Option<[f32; 4]> {
-        let axis = |v: f32, k: usize| {
-            let s = self.scaled[k];
-            let fraction = ((v - ((SIZE - s) / 2) as f32) / s as f32).clamp(0., 1.);
-            (self.crop[k] as f32 + fraction * self.crop[k + 2] as f32) * self.original[k] as f32
-                / self.decoded[k] as f32
-        };
+        let axis = |v, k| self.axis(v, k);
         let b = [
             axis(p.x, 0),
             axis(p.y, 1),
@@ -109,6 +111,7 @@ fn preprocess(jpeg: &[u8], roi: Roi) -> Result<(Vec<f32>, Transform)> {
 
 #[derive(Clone, Copy)]
 struct Person {
+    index: usize,
     score: f32,
     x: f32,
     y: f32,
@@ -123,7 +126,10 @@ impl Person {
     }
 }
 fn people(data: &[f32], n: usize, threshold: u8) -> Result<Vec<Person>> {
-    if n == 0 || data.len() != 84 * n {
+    candidates(data, n, threshold, 84)
+}
+fn candidates(data: &[f32], n: usize, threshold: u8, channels: usize) -> Result<Vec<Person>> {
+    if n == 0 || data.len() != channels * n {
         return Err("invalid output".into());
     }
     let mut candidates = Vec::new();
@@ -132,12 +138,15 @@ fn people(data: &[f32], n: usize, threshold: u8) -> Result<Vec<Person>> {
         if !score.is_finite() {
             return Err("invalid confidence".into());
         }
-        if score < threshold as f32 / 100. || (5..84).any(|k| data[k * n + i] > score) {
+        if score < threshold as f32 / 100.
+            || channels == 84 && (5..84).any(|k| data[k * n + i] > score)
+        {
             continue;
         }
         let (w, h) = (data[2 * n + i], data[3 * n + i]);
         if w > 0. && h > 0. {
             candidates.push(Person {
+                index: i,
                 score,
                 x: data[i] - w / 2.,
                 y: data[n + i] - h / 2.,
@@ -237,10 +246,14 @@ fn preload(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-pub fn worker(check: bool) -> Result<()> {
+pub fn worker(check: bool, pose: bool) -> Result<()> {
     let dir = std::env::current_exe()?.parent().unwrap().join("ai");
     let lib = dir.join(library());
-    let model = dir.join("yolo11n.onnx");
+    let model = dir.join(if pose {
+        "yolo11n-pose.onnx"
+    } else {
+        "yolo11n.onnx"
+    });
     let bytes = model
         .metadata()
         .map_err(|e| format!("model_read {e}"))?
@@ -270,6 +283,19 @@ pub fn worker(check: bool) -> Result<()> {
         }
         people(data, shape[2] as usize, 40)?;
         println!("OK: ONNX Runtime CPU + YOLO11n inference");
+        let mut ps = Session::builder()?
+            .with_intra_threads(2)?
+            .commit_from_file(dir.join("yolo11n-pose.onnx"))?;
+        let blank = Tensor::from_array(([1, 3, SIZE, SIZE], vec![0f32; AREA * 3]))?;
+        let preds = ps.run(ort::inputs![blank])?;
+        let (shape, data) = preds[0].try_extract_tensor::<f32>()?;
+        pose::parse(
+            shape,
+            data,
+            40,
+            &Transform::new([640; 2], [640; 2], Roi::default()),
+        )?;
+        println!("YOLO11n-Pose output {shape:?}");
         return Ok(());
     }
     let mut input = io::stdin().lock();
@@ -299,7 +325,11 @@ pub fn worker(check: bool) -> Result<()> {
         }
         let mut jpeg = vec![0; size];
         input.read_exact(&mut jpeg)?;
-        let json = serde_json::to_vec(&detect(&mut session, &jpeg, roi, threshold[0])?)?;
+        let json = if pose {
+            serde_json::to_vec(&pose::detect(&mut session, &jpeg, roi, threshold[0])?)?
+        } else {
+            serde_json::to_vec(&detect(&mut session, &jpeg, roi, threshold[0])?)?
+        };
         output.write_all(&(json.len() as u32).to_le_bytes())?;
         output.write_all(&json)?;
         output.flush()?;
@@ -325,6 +355,7 @@ fn suppress_duplicates_and_other_classes() {
 fn map_roi_and_letterbox() {
     let t = Transform::new([2560, 1440], [1280, 720], Roi([2500, 2500, 7500, 7500]));
     let p = Person {
+        index: 0,
         x: 0.,
         y: 140.,
         w: 640.,

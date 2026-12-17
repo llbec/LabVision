@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed } from "vue";
+import PoseView from "./PoseView.vue";
+import Inspection from "./Inspection.vue";
+import AlertPanel, { type AlertState } from "./AlertPanel.vue";
+import { watch, ref, onMounted, onUnmounted, computed } from "vue";
 import { ElButton } from "element-plus";
 import { VideoCamera, Microphone } from "@element-plus/icons-vue";
 
@@ -62,8 +65,36 @@ import {
   labelsByStatus,
 } from "./overlay";
 const analysis = ref<Analysis>({ state: "off" });
-defineEmits(["settings"]);
+defineEmits(["settings", "device"]);
+const props = defineProps<{ page: string }>();
+const screen = ref<HTMLElement>();
+watch(
+  () => props.page,
+  () => {
+    cancel();
+    selectView("live");
+  },
+);
+async function fullscreen() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await screen.value?.requestFullscreen();
+  } catch {
+    analysisError.value = "当前浏览器无法全屏";
+  }
+}
+const issue = computed(() =>
+  !online.value
+    ? "设备未就绪"
+    : analysis.value.state !== "running"
+      ? "等待本地检测"
+      : report.value.error
+        ? "识别异常"
+        : "",
+);
+
 type Report = {
+  alert?: AlertState;
   continuous?: boolean;
   interval_seconds?: number;
   next_seconds?: number;
@@ -153,10 +184,12 @@ const displayed = computed(() =>
       }
     : analysis.value,
 );
+const hands = ref(false);
 let pending = false;
 function selectView(view: string) {
+  hands.value = view === "hands";
   gloveView.value = view === "gloves";
-  exact.value = view !== "live";
+  exact.value = view === "detect" || view === "gloves";
 }
 async function recognize() {
   if (submitting.value || report.value.busy) return;
@@ -229,6 +262,9 @@ async function saveRegion(roi: Rect) {
 const changing = ref(false),
   analysisError = ref("");
 const enabled = computed(() => analysis.value.state !== "off");
+watch(enabled, (on) => {
+  if (!on) hands.value = false;
+});
 const detectionLabels: Record<string, string> = {
   off: "未开启",
   loading: "正在加载模型",
@@ -331,7 +367,10 @@ async function poll() {
     const data = await r.json();
     if (id !== revision) return;
     state.value = data.status;
-    endpoint.value = data.status === "online" ? data.whep || "" : "";
+    endpoint.value =
+      ["camera", "device"].includes(props.page) && data.status === "online"
+        ? data.whep || ""
+        : "";
     talk.value = data.talk;
     if (!changing.value && stamp === update) {
       analysis.value = data.analysis ?? { state: "off" };
@@ -340,7 +379,13 @@ async function poll() {
         if (!report.value.result) gloveView.value = false;
         if (pending && !report.value.busy) {
           pending = false;
-          if (report.value.result && !editing.value) selectView("gloves");
+          if (
+            report.value.result &&
+            !hands.value &&
+            !editing.value &&
+            props.page === "camera"
+          )
+            selectView("gloves");
         }
       }
     }
@@ -362,7 +407,7 @@ async function poll() {
       clear();
       return;
     }
-    if (live.value) {
+    if (live.value || !["camera", "device"].includes(props.page)) {
       clear();
       return;
     }
@@ -440,8 +485,50 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <div class="layout">
-    <form @submit.prevent="submit(false)">
+  <div v-if="page === 'camera'" class="indicators">
+    <div>
+      设备状态<b>{{ online ? "在线" : active ? "连接中" : "未连接" }}</b
+      ><button v-if="!online" class="settings" @click="$emit('device')">
+        前往设备管理
+      </button>
+    </div>
+    <div>
+      当前人数<b>{{
+        online && analysis.state === "running" ? analysis.count + " 人" : "—"
+      }}</b>
+    </div>
+    <div>
+      AI 分析<b>{{
+        report.continuous
+          ? "抽帧间隔 " + report.interval_seconds + " 秒"
+          : report.busy
+            ? "识别中"
+            : "未开启持续分析"
+      }}</b>
+    </div>
+    <div>
+      预警状态<b :class="{ red: report.alert?.active }">{{
+        report.alert?.active
+          ? "预警中"
+          : !report.alert?.policy.enabled
+            ? "未开启"
+            : !report.continuous
+              ? "已暂停"
+              : issue ||
+                (report.alert.pending
+                  ? "确认中"
+                  : report.alert.state === "review"
+                    ? "待复核"
+                    : "监测中")
+      }}</b>
+    </div>
+  </div>
+  <div
+    v-show="page === 'camera' || page === 'device'"
+    class="layout"
+    :class="{ monitor: page === 'camera' }"
+  >
+    <form v-show="page === 'device'" @submit.prevent="submit(false)">
       <h2>临时连接</h2>
       <fieldset :disabled="active || busy">
         <div class="fields">
@@ -498,7 +585,7 @@ onUnmounted(() => {
         v-else
         :loading="busy"
         :disabled="state === 'loading'"
-        color="#147466"
+        color="#235cc7"
         native-type="submit"
         >连接摄像头</ElButton
       >
@@ -508,7 +595,7 @@ onUnmounted(() => {
       <section>
         <div class="switch">
           <button
-            :aria-pressed="!exact"
+            :aria-pressed="!exact && !hands"
             :disabled="editing"
             @click="selectView('live')"
           >
@@ -522,6 +609,14 @@ onUnmounted(() => {
             检测画面
           </button>
           <button
+            v-if="page === 'camera'"
+            :aria-pressed="hands"
+            :disabled="!online || !enabled"
+            @click="selectView('hands')"
+          >
+            手部定位
+          </button>
+          <button
             :aria-pressed="gloveView && exact"
             :disabled="!online || !result || editing"
             @click="selectView('gloves')"
@@ -529,6 +624,7 @@ onUnmounted(() => {
             手套识别
           </button>
         </div>
+        <button class="settings" @click="fullscreen">全屏</button>
         <select v-model="mode" aria-label="预览模式">
           <option value="auto">自动 · WebRTC 优先</option>
           <option value="jpeg">JPEG 兼容模式</option>
@@ -537,7 +633,7 @@ onUnmounted(() => {
           live || frame ? "在线" : active ? "连接中" : "未连接"
         }}</span>
       </section>
-      <div class="screen">
+      <div ref="screen" class="screen">
         <video
           @resize="draw"
           v-show="live"
@@ -566,8 +662,15 @@ onUnmounted(() => {
           @pointerup="up"
           @pointercancel="cancel"
         ></canvas>
+        <PoseView
+          v-if="hands && online && analysis.state === 'running'"
+          :key="analysis.roi?.join(',')"
+        />
+        <div v-else-if="hands && online" class="waiting-pose">
+          等待本地检测就绪
+        </div>
       </div>
-      <div class="tools" v-if="online">
+      <div class="tools" v-if="online && page === 'device'">
         <template v-if="editing">
           <button
             :disabled="!valid || changing"
@@ -588,7 +691,10 @@ onUnmounted(() => {
           <label><input type="checkbox" v-model="boxes" />显示人员框</label>
         </template>
       </div>
-      <small v-if="exact && online">{{
+      <small v-if="hands && online"
+        >YOLO11n-Pose · 青色为左手，橙色为右手 · 冻结仅影响本视图</small
+      >
+      <small v-else-if="exact && online">{{
         shown?.frame_id
           ? (gloveView ? "送检帧 #" : "检测帧 #") +
             shown.frame_id +
@@ -604,16 +710,22 @@ onUnmounted(() => {
         }}</small
       >
       <small v-else-if="state === 'online'"
-        >{{ details }}{{ !live && meta ? " · " + meta : "" }}</small
+        >{{ details || "JPEG" }}{{ !live && meta ? " · " + meta : "" }}</small
       >
       <small v-else>{{ meta || "主码流 · TCP · 单路预览" }}</small>
+      <AlertPanel
+        v-if="page === 'camera'"
+        :alert="report.alert"
+        :continuous="report.continuous"
+        :issue="issue"
+      />
       <div class="talk detection">
         <section>
           <h2>本地人员检测</h2>
           <ElButton
             :loading="changing"
             :disabled="busy || (!enabled && state !== 'online')"
-            color="#147466"
+            color="#235cc7"
             @click="toggleAnalysis"
             >{{ enabled ? "停止检测" : "开启检测" }}</ElButton
           >
@@ -622,9 +734,11 @@ onUnmounted(() => {
           <strong>{{
             shown.count ? "检测到 " + shown.count + " 人" : "未检测到人"
           }}</strong>
-          <span>模型推理 {{ shown.inference_ms }} ms</span>
-          <span>总耗时 {{ shown.total_ms }} ms</span>
-          <span>帧 #{{ shown.frame_id }}</span>
+          <span v-if="page === 'device'"
+            >模型推理 {{ shown.inference_ms }} ms</span
+          >
+          <span v-if="page === 'device'">总耗时 {{ shown.total_ms }} ms</span>
+          <span v-if="page === 'device'">帧 #{{ shown.frame_id }}</span>
         </p>
         <p v-else>
           {{
@@ -640,119 +754,13 @@ onUnmounted(() => {
               : ""
           }}
         </p>
-        <small
+        <small v-if="page === 'device'"
           >YOLO11n · CPU · 人员阈值 {{ report.threshold }}% ·
           {{ cropped ? "指定区域" : "全画面" }} · 每秒最多 2 次</small
         >
         <small v-if="analysisError" role="alert">{{ analysisError }}</small>
       </div>
-      <div class="talk gloves">
-        <section>
-          <h2>手套佩戴识别</h2>
-          <button class="settings" @click="$emit('settings')">
-            阈值与提示词设置
-          </button>
-          <ElButton
-            :loading="switching"
-            :disabled="
-              !report.continuous &&
-              (!online ||
-                !enabled ||
-                !report.enabled ||
-                editing ||
-                submitting ||
-                report.busy)
-            "
-            :color="report.continuous ? '#ac402b' : '#147466'"
-            @click="toggleContinuous"
-            >{{ report.continuous ? "停止持续分析" : "开启持续分析" }}</ElButton
-          >
-          <ElButton
-            v-if="!report.continuous"
-            color="#147466"
-            :loading="submitting || report.busy"
-            :disabled="
-              !online ||
-              !report.enabled ||
-              !analysis.count ||
-              editing ||
-              changing ||
-              busy
-            "
-            @click="recognize"
-            >{{ report.busy ? "识别中" : "立即识别" }}</ElButton
-          >
-        </section>
-        <div v-if="report.continuous" class="ongoing">
-          <strong>{{ progress }}</strong
-          ><small
-            >持续分析中 · 间隔 {{ report.interval_seconds }} 秒 ·
-            {{ cropped ? "选定区域" : "全画面" }} · 关闭网页后仍运行</small
-          >
-        </div>
-        <small v-else-if="!report.enabled"
-          >请先在系统设置中配置模型并授权发送检测区域。</small
-        >
-        <small v-else>{{
-          !online || !enabled
-            ? "请连接摄像头并开启本地人员检测。"
-            : !analysis.count
-              ? "等待检测到人员，不会自动发送图片。"
-              : cropped
-                ? "点击后发送最新人员检测帧的选区，非当前历史画面。"
-                : "当前未设置区域，点击后发送最新人员检测帧的全画面。"
-        }}</small>
-        <small v-if="report.enabled && !report.continuous"
-          >开启持续分析后，有人时每
-          {{ report.interval_seconds }}
-          秒最多发送一次，关闭页面后仍可能计费。修改区域会停止持续分析。</small
-        >
-        <div v-if="stats && (stats.calls || report.continuous)" class="summary">
-          <b>本次服务运行统计</b>
-          <div>
-            请求 {{ stats.calls }} · 成功 {{ stats.success }} · 失败
-            {{ stats.failed }} · 已丢弃 {{ stats.discarded }}
-          </div>
-          <div>
-            最近 {{ stats.last_ms }} ms · 平均 {{ stats.average_ms }} ms
-          </div>
-          <div>
-            累计 Token · 输入量 {{ stats.input_tokens }} / 输出量
-            {{ stats.output_tokens }} · {{ stats.usage_samples }} 次返回用量
-          </div>
-          <div v-if="stats.priced_samples">
-            估算费用 ¥{{ stats.estimated_yuan.toFixed(5) }}（已计价
-            {{ stats.priced_samples }} 次）
-          </div>
-        </div>
-        <p v-if="requestError || report.error" role="alert">
-          {{ requestError || report.error }}
-        </p>
-        <template v-if="result && online">
-          <p>
-            最近送检帧 #{{ result.frame.frame_id }} ·
-            {{
-              new Date(result.frame.received_ms!).toLocaleTimeString("zh-CN")
-            }}
-            · {{ result.model }} · 提示词 v{{ result.prompt_version }} ·
-            {{ result.elapsed_ms }} ms
-          </p>
-          <p
-            v-for="person in result.people"
-            :key="person.id"
-            :class="person.status"
-          >
-            <b>人员 {{ person.id }} · {{ labelsByStatus[person.status] }}</b
-            >　{{ person.reason }}
-          </p>
-          <small
-            >输入 {{ result.usage.input ?? "—" }} / 输出
-            {{ result.usage.output ?? "—" }} Token ·
-            结果仅供核对，不触发告警</small
-          >
-        </template>
-      </div>
-      <div class="talk">
+      <div class="talk" v-if="page === 'device'">
         <h2>语音试播</h2>
         <p>“请注意，请佩戴好手套后再进行实验操作。”</p>
         <div class="actions">
@@ -761,7 +769,7 @@ onUnmounted(() => {
             <option value="channel">当前视频通道</option>
           </select>
           <ElButton
-            color="#147466"
+            color="#235cc7"
             :icon="Microphone"
             :loading="sending"
             :disabled="state !== 'online' || busy || sending"
@@ -785,6 +793,131 @@ onUnmounted(() => {
         >
       </div>
     </div>
+    <div id="hand-panel" class="talk gloves" v-if="hands && page === 'camera'">
+      <p v-if="!online || analysis.state !== 'running'">
+        等待设备和人员检测就绪
+      </p>
+    </div>
+    <div class="talk gloves" v-else-if="page === 'camera'">
+      <section>
+        <h2>AI 分析结果</h2>
+        <button class="settings" @click="$emit('settings')">分析设置</button>
+        <ElButton
+          :loading="switching"
+          :disabled="
+            !report.continuous &&
+            (!online ||
+              !enabled ||
+              !report.enabled ||
+              editing ||
+              submitting ||
+              report.busy)
+          "
+          :color="report.continuous ? '#ac402b' : '#235cc7'"
+          @click="toggleContinuous"
+          >{{ report.continuous ? "停止持续分析" : "开启持续分析" }}</ElButton
+        >
+        <ElButton
+          v-if="!report.continuous"
+          color="#235cc7"
+          :loading="submitting || report.busy"
+          :disabled="
+            !online ||
+            !report.enabled ||
+            !analysis.count ||
+            editing ||
+            changing ||
+            busy
+          "
+          @click="recognize"
+          >{{ report.busy ? "识别中" : "立即识别" }}</ElButton
+        >
+      </section>
+      <div
+        v-if="report.continuous"
+        class="ongoing"
+        :class="{ interrupted: issue }"
+      >
+        <strong>{{ progress }}</strong
+        ><small
+          >持续分析中 · {{ cropped ? "选定区域" : "全画面" }} ·
+          关闭网页后仍运行</small
+        >
+      </div>
+      <small v-else-if="!report.enabled"
+        >请先在系统设置中配置模型并授权发送检测区域。</small
+      >
+      <small v-else>{{
+        !online || !enabled
+          ? "请连接摄像头并开启本地人员检测。"
+          : !analysis.count
+            ? "等待检测到人员，不会自动发送图片。"
+            : cropped
+              ? "点击后发送最新人员检测帧的选区，非当前历史画面。"
+              : "当前未设置区域，点击后发送最新人员检测帧的全画面。"
+      }}</small>
+      <small v-if="report.enabled && !report.continuous"
+        >开启持续分析后，抽帧间隔为
+        {{ report.interval_seconds }}
+        秒，无人时不送检。关闭页面后仍可能计费。修改区域会停止持续分析。</small
+      >
+      <p v-if="requestError || report.error" role="alert">
+        {{ requestError || report.error }}
+      </p>
+
+      <template v-if="result && online">
+        <Inspection
+          :key="result.id"
+          :id="result.id"
+          :frame="result.frame"
+          :people="result.people"
+        />
+        <small v-if="!report.continuous">单次识别仅供核对，不触发预警</small>
+        <details>
+          <summary>分析详情</summary>
+          <p>
+            {{ result.model }} · 提示词 v{{ result.prompt_version }} ·
+            {{ result.elapsed_ms }} ms
+          </p>
+          <small
+            >输入 {{ result.usage.input ?? "—" }} / 输出
+            {{ result.usage.output ?? "—" }} Token</small
+          >
+        </details>
+      </template>
+      <div v-else class="placeholder">等待有效送检画面</div>
+    </div>
+  </div>
+  <div class="runtime" v-if="page === 'health'">
+    <h2>设备与 AI 运行状态</h2>
+    <p>
+      摄像头 · {{ online ? "在线" : messages[state] }}　 本地检测 ·
+      {{
+        analysis.state === "running"
+          ? "运行中"
+          : detectionLabels[analysis.state]
+      }}　 推理 {{ analysis.inference_ms ?? "—" }} ms
+    </p>
+    <p>
+      YOLO11n · CPU · 人员阈值 {{ report.threshold }}% ·
+      {{ report.continuous ? progress : "未开启持续分析" }}
+    </p>
+    <div v-if="stats && (stats.calls || report.continuous)" class="summary">
+      <b>本次服务运行统计</b>
+      <div>
+        请求 {{ stats.calls }} · 成功 {{ stats.success }} · 失败
+        {{ stats.failed }} · 已丢弃 {{ stats.discarded }}
+      </div>
+      <div>最近 {{ stats.last_ms }} ms · 平均 {{ stats.average_ms }} ms</div>
+      <div>
+        累计 Token · 输入量 {{ stats.input_tokens }} / 输出量
+        {{ stats.output_tokens }} · {{ stats.usage_samples }} 次返回用量
+      </div>
+      <div v-if="stats.priced_samples">
+        估算费用 ¥{{ stats.estimated_yuan.toFixed(5) }}（已计价
+        {{ stats.priced_samples }} 次）
+      </div>
+    </div>
   </div>
 </template>
 <style scoped>
@@ -796,7 +929,7 @@ onUnmounted(() => {
   font-variant-numeric: tabular-nums;
 }
 .metrics strong {
-  color: #147466;
+  color: #235cc7;
   font-size: 18px;
 }
 .gloves .el-button,
@@ -812,8 +945,14 @@ onUnmounted(() => {
   font-size: 13px;
 }
 .ongoing {
+  padding: 6px 10px;
+  margin-bottom: 10px;
   color: #115d52;
   background: #e5f6ef;
+}
+.ongoing.interrupted {
+  color: #895511;
+  background: #fff3da;
 }
 .ongoing small {
   margin-top: 2px;
@@ -827,7 +966,7 @@ onUnmounted(() => {
   margin-left: auto;
   border: 0;
   background: none;
-  color: #147466;
+  color: #235cc7;
   cursor: pointer;
 }
 .gloves p {
@@ -913,7 +1052,7 @@ input {
   border: 1px solid #cfdcdc;
   color: #142d34;
   border-radius: 7px;
-  outline-color: #147466;
+  outline-color: #235cc7;
 }
 .pair {
   display: grid;
@@ -936,7 +1075,7 @@ span {
   border-radius: 20px;
 }
 .live {
-  color: #147466;
+  color: #235cc7;
   background: #dcf7ed;
 }
 .tools,
@@ -963,7 +1102,7 @@ span {
 .tools input {
   width: 16px;
   height: 16px;
-  accent-color: #147466;
+  accent-color: #235cc7;
 }
 .switch {
   background: #edf3f3;
@@ -987,7 +1126,7 @@ span {
   border: 0;
 }
 .switch button[aria-pressed="true"] {
-  background: #147466;
+  background: #235cc7;
   color: white;
 }
 button:disabled {
@@ -1047,5 +1186,132 @@ button:disabled {
   .screen {
     font-size: 13px;
   }
+}
+
+.indicators {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.indicators > div,
+.runtime,
+.gloves {
+  background: white;
+  border: 1px solid #dde5ef;
+  border-radius: 12px;
+  padding: 15px;
+}
+.indicators > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #61718a;
+  font-size: 13px;
+}
+.indicators b {
+  color: #18314b;
+  font-size: 16px;
+}
+.indicators b.red {
+  color: #bf3030;
+}
+.runtime {
+  margin-bottom: 18px;
+}
+.monitor {
+  grid-template-columns: minmax(0, 1fr) minmax(335px, 30%);
+  gap: 14px;
+}
+.monitor .preview > small {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+}
+.monitor .preview {
+  padding: 14px;
+  border-radius: 12px;
+}
+.monitor .screen {
+  margin-top: 10px;
+  max-height: calc(100vh - 435px);
+  min-height: 200px;
+  width: 100%;
+}
+.monitor .screen:fullscreen,
+.screen:fullscreen {
+  max-height: none;
+  width: 100vw;
+  height: 100vh;
+}
+.gloves {
+  margin: 0;
+  max-height: calc(100vh - 210px);
+  overflow: auto;
+  min-width: 0;
+}
+.gloves section h2 {
+  margin: 0;
+  flex: 1 1 45%;
+}
+.gloves .el-button {
+  margin: 0;
+}
+.gloves small {
+  display: block;
+  margin: 6px 0;
+}
+.gloves summary {
+  cursor: pointer;
+}
+.placeholder {
+  display: grid;
+  place-items: center;
+  color: #697b91;
+  background: #f3f6fa;
+  aspect-ratio: 16/9;
+  border-radius: 8px;
+  margin-top: 16px;
+}
+.monitor .detection {
+  margin-top: 10px;
+  padding-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.monitor .detection h2,
+.monitor .detection p {
+  margin: 0;
+  font-size: 14px;
+}
+@media (max-width: 1100px) {
+  .monitor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gloves {
+    max-height: none;
+  }
+  .indicators {
+    grid-template-columns: 1fr 1fr;
+  }
+  .preview {
+    grid-row: auto;
+  }
+}
+.waiting-pose {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #122638;
+}
+.monitor .switch {
+  flex-wrap: wrap;
+}
+.monitor .switch button {
+  padding: 7px 8px;
 }
 </style>
