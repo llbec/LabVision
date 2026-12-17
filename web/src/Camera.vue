@@ -64,6 +64,22 @@ import {
 const analysis = ref<Analysis>({ state: "off" });
 defineEmits(["settings"]);
 type Report = {
+  continuous?: boolean;
+  interval_seconds?: number;
+  next_seconds?: number;
+  stats?: {
+    calls: number;
+    success: number;
+    failed: number;
+    discarded: number;
+    input_tokens: number;
+    output_tokens: number;
+    usage_samples: number;
+    average_ms: number;
+    last_ms: number;
+    priced_samples: number;
+    estimated_yuan: number;
+  };
   enabled: boolean;
   threshold: number;
   busy: boolean;
@@ -82,6 +98,51 @@ const report = ref<Report>({ enabled: false, threshold: 40, busy: false }),
   gloveView = ref(false),
   submitting = ref(false),
   requestError = ref("");
+const switching = ref(false);
+const stats = computed(() => report.value.stats);
+const progress = computed(() => {
+  const r = report.value;
+  if (state.value === "unavailable") return "无法确认后台状态，请检查服务连接";
+  if (!online.value) return "设备离线，等待恢复";
+  if (analysis.value.state !== "running") return "等待本地检测恢复";
+  if (!analysis.value.count) return "等待人员进入";
+  if (r.busy) return "正在识别";
+  if (r.error) return "识别异常，" + r.next_seconds + " 秒后重试";
+  return r.next_seconds
+    ? "下次送检约 " + r.next_seconds + " 秒后"
+    : "等待最新检测帧";
+});
+async function toggleContinuous() {
+  if (switching.value) return;
+  const stop = report.value.continuous;
+  switching.value = true;
+  requestError.value = "";
+  try {
+    const response = await fetch("/api/analysis/gloves/continuous", {
+      method: stop ? "DELETE" : "POST",
+      headers: { "X-Lab-Vision": "camera" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) {
+      requestError.value = await response.text();
+      return;
+    }
+    pending = false;
+    report.value = {
+      ...report.value,
+      continuous: !stop,
+      result: undefined,
+      busy: false,
+      error: undefined,
+    };
+    gloveView.value = false;
+  } catch {
+    requestError.value = "未确认持续分析状态，请核对后台连接。";
+  } finally {
+    update++;
+    switching.value = false;
+  }
+}
 const result = computed(() => report.value.result);
 const displayed = computed(() =>
   gloveView.value && result.value
@@ -274,7 +335,7 @@ async function poll() {
     talk.value = data.talk;
     if (!changing.value && stamp === update) {
       analysis.value = data.analysis ?? { state: "off" };
-      if (data.gloves && !submitting.value) {
+      if (data.gloves && !submitting.value && !switching.value) {
         report.value = data.gloves;
         if (!report.value.result) gloveView.value = false;
         if (pending && !report.value.busy) {
@@ -592,6 +653,22 @@ onUnmounted(() => {
             阈值与提示词设置
           </button>
           <ElButton
+            :loading="switching"
+            :disabled="
+              !report.continuous &&
+              (!online ||
+                !enabled ||
+                !report.enabled ||
+                editing ||
+                submitting ||
+                report.busy)
+            "
+            :color="report.continuous ? '#ac402b' : '#147466'"
+            @click="toggleContinuous"
+            >{{ report.continuous ? "停止持续分析" : "开启持续分析" }}</ElButton
+          >
+          <ElButton
+            v-if="!report.continuous"
             color="#147466"
             :loading="submitting || report.busy"
             :disabled="
@@ -606,7 +683,14 @@ onUnmounted(() => {
             >{{ report.busy ? "识别中" : "立即识别" }}</ElButton
           >
         </section>
-        <small v-if="!report.enabled"
+        <div v-if="report.continuous" class="ongoing">
+          <strong>{{ progress }}</strong
+          ><small
+            >持续分析中 · 间隔 {{ report.interval_seconds }} 秒 ·
+            {{ cropped ? "选定区域" : "全画面" }} · 关闭网页后仍运行</small
+          >
+        </div>
+        <small v-else-if="!report.enabled"
           >请先在系统设置中配置模型并授权发送检测区域。</small
         >
         <small v-else>{{
@@ -618,6 +702,29 @@ onUnmounted(() => {
                 ? "点击后发送最新人员检测帧的选区，非当前历史画面。"
                 : "当前未设置区域，点击后发送最新人员检测帧的全画面。"
         }}</small>
+        <small v-if="report.enabled && !report.continuous"
+          >开启持续分析后，有人时每
+          {{ report.interval_seconds }}
+          秒最多发送一次，关闭页面后仍可能计费。修改区域会停止持续分析。</small
+        >
+        <div v-if="stats && (stats.calls || report.continuous)" class="summary">
+          <b>本次服务运行统计</b>
+          <div>
+            请求 {{ stats.calls }} · 成功 {{ stats.success }} · 失败
+            {{ stats.failed }} · 已丢弃 {{ stats.discarded }}
+          </div>
+          <div>
+            最近 {{ stats.last_ms }} ms · 平均 {{ stats.average_ms }} ms
+          </div>
+          <div>
+            累计 Token · 输入量 {{ stats.input_tokens }} / 输出量
+            {{ stats.output_tokens }} · {{ stats.usage_samples }} 次返回用量
+          </div>
+          <div v-if="stats.priced_samples">
+            估算费用 ¥{{ stats.estimated_yuan.toFixed(5) }}（已计价
+            {{ stats.priced_samples }} 次）
+          </div>
+        </div>
         <p v-if="requestError || report.error" role="alert">
           {{ requestError || report.error }}
         </p>
@@ -695,6 +802,26 @@ onUnmounted(() => {
 .gloves .el-button,
 .detection .el-button {
   width: auto;
+}
+.ongoing,
+.summary {
+  border-radius: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  line-height: 1.75;
+  font-size: 13px;
+}
+.ongoing {
+  color: #115d52;
+  background: #e5f6ef;
+}
+.ongoing small {
+  margin-top: 2px;
+}
+.summary {
+  background: #f4f7f8;
+  color: #44606c;
+  font-variant-numeric: tabular-nums;
 }
 .settings {
   margin-left: auto;

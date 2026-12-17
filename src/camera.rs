@@ -97,6 +97,13 @@ pub fn routes() -> Router {
     tokio::spawn(supervise(rx, view.clone()));
     let analysis = analysis::Analysis::default();
     let vision = vision::Vision::new(&analysis);
+    let camera = Camera {
+        desired,
+        view,
+        analysis,
+        vision,
+    };
+    tokio::spawn(vision::schedule(camera.clone()));
     Router::new()
         .merge(vision::routes().layer(axum::extract::DefaultBodyLimit::max(65536)))
         .route("/api/camera", get(status).post(connect).delete(disconnect))
@@ -108,12 +115,7 @@ pub fn routes() -> Router {
         )
         .route("/api/analysis/roi", axum::routing::put(analysis::region))
         .route("/api/analysis/frame/{id}", get(analysis::image))
-        .with_state(Camera {
-            desired,
-            view,
-            analysis,
-            vision,
-        })
+        .with_state(camera)
         .layer(axum::extract::DefaultBodyLimit::max(2048))
 }
 

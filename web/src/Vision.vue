@@ -9,6 +9,9 @@ type Config = {
   prompt_version: number;
   temperature: number;
   max_tokens: number;
+  interval_seconds: number;
+  input_price: number | null;
+  output_price: number | null;
   timeout_seconds: number;
 };
 const cfg = ref<Config>(),
@@ -57,7 +60,17 @@ async function submit(test = false) {
       body: test
         ? undefined
         : JSON.stringify({
-            config: cfg.value,
+            config: {
+              ...cfg.value,
+              input_price:
+                typeof cfg.value.input_price === "number"
+                  ? cfg.value.input_price
+                  : null,
+              output_price:
+                typeof cfg.value.output_price === "number"
+                  ? cfg.value.output_price
+                  : null,
+            },
             key: key.value,
             clear_key: clearKey.value,
           }),
@@ -118,7 +131,7 @@ async function submit(test = false) {
           ><input
             type="checkbox"
             v-model="cfg.enabled"
-          />允许手动发送摄像头检测区域到下方模型服务</label
+          />允许手动或持续发送检测区域到下方模型服务</label
         >
         <p>
           默认关闭。启用前请确认有权发送现场图片，并核对服务地址、地域和图片留存规则。未设置区域时会发送全画面。
@@ -159,6 +172,18 @@ async function submit(test = false) {
           />清除当前密钥（需同时关闭云端识别）</label
         >
         <p>页面输入的密钥仅保留到服务退出。变更服务地址需重新输入密钥。</p>
+        <label
+          >持续分析间隔（秒）<input
+            type="number"
+            v-model.number="cfg.interval_seconds"
+            required
+            min="1"
+            max="300"
+        /></label>
+        <p>
+          默认 5 秒，范围 1–300
+          秒。需在摄像头页单独开启。关闭网页后仍会按需调用，可能产生费用。
+        </p>
         <details>
           <summary>高级参数</summary>
           <div class="cols">
@@ -188,6 +213,29 @@ async function submit(test = false) {
                 required
             /></label>
           </div>
+          <div class="cols">
+            <label
+              >输入单价（元 / 百万 Token）<input
+                type="number"
+                v-model.number="cfg.input_price"
+                min="0"
+                max="1000000"
+                step="any"
+                placeholder="可选"
+            /></label>
+            <label
+              >输出单价（元 / 百万 Token）<input
+                type="number"
+                v-model.number="cfg.output_price"
+                min="0"
+                max="1000000"
+                step="any"
+                placeholder="可选"
+            /></label>
+          </div>
+          <p>
+            选填两项后按服务返回的用量估算费用，不计阶梯价、免费额度和缓存折扣。实际金额以服务商账单为准。
+          </p>
         </details>
       </div>
       <div class="panel">
