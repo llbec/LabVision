@@ -185,9 +185,11 @@ const displayed = computed(() =>
     : analysis.value,
 );
 const hands = ref(false);
+const compare = ref(false);
 let pending = false;
 function selectView(view: string) {
-  hands.value = view === "hands";
+  compare.value = view === "yoloe";
+  hands.value = view === "hands" || compare.value;
   gloveView.value = view === "gloves";
   exact.value = view === "detect" || view === "gloves";
 }
@@ -610,18 +612,26 @@ onUnmounted(() => {
           </button>
           <button
             v-if="page === 'camera'"
-            :aria-pressed="hands"
+            :aria-pressed="hands && !compare"
             :disabled="!online || !enabled"
             @click="selectView('hands')"
           >
             手部定位
           </button>
           <button
+            v-if="page === 'camera'"
+            :aria-pressed="hands && compare"
+            :disabled="!online || !enabled"
+            @click="selectView('yoloe')"
+          >
+            YOLOE 手套
+          </button>
+          <button
             :aria-pressed="gloveView && exact"
             :disabled="!online || !result || editing"
             @click="selectView('gloves')"
           >
-            手套识别
+            云端手套
           </button>
         </div>
         <button class="settings" @click="fullscreen">全屏</button>
@@ -664,7 +674,8 @@ onUnmounted(() => {
         ></canvas>
         <PoseView
           v-if="hands && online && analysis.state === 'running'"
-          :key="analysis.roi?.join(',')"
+          :key="String(compare) + analysis.roi?.join(',')"
+          :compare="compare"
         />
         <div v-else-if="hands && online" class="waiting-pose">
           等待本地检测就绪
@@ -692,7 +703,7 @@ onUnmounted(() => {
         </template>
       </div>
       <small v-if="hands && online"
-        >YOLO11n-Pose · 青色为左手，橙色为右手 · 冻结仅影响本视图</small
+        >青色为左手，橙色为右手 · 冻结仅影响本视图</small
       >
       <small v-else-if="exact && online">{{
         shown?.frame_id

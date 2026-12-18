@@ -1,5 +1,6 @@
 pub(super) mod vision;
 use super::*;
+use crate::detector::hands;
 use crate::detector::{Predictions, Roi};
 use std::time::Instant;
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -20,6 +21,7 @@ struct Region {
 }
 
 struct Job {
+    hands: Arc<tokio::sync::Mutex<Option<Worker>>>,
     pose: Arc<tokio::sync::Mutex<Option<Worker>>>,
     task: tokio::task::JoinHandle<()>,
     result: Arc<Mutex<ResultView>>,
@@ -171,6 +173,7 @@ pub(super) async fn start(
     guard.job = Some(Job {
         task,
         result,
+        hands: Default::default(),
         pose: Default::default(),
     });
     tracing::info!("person detection enabled model=yolo11n device=cpu");
@@ -192,21 +195,58 @@ pub(super) async fn pose(
     State(c): State<Camera>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     authorize(&headers)?;
-    let slot = {
+    inspect(c, None).await
+}
+
+pub(super) async fn compare(
+    State(c): State<Camera>,
+    headers: HeaderMap,
+    Json(prompts): Json<hands::Prompts>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    authorize(&headers)?;
+    prompts.decode().ok_or(StatusCode::BAD_REQUEST)?;
+    inspect(c, Some(prompts)).await
+}
+
+async fn inspect(
+    c: Camera,
+    prompts: Option<hands::Prompts>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (slot, hand_slot) = {
         let control = c.analysis.0.lock().unwrap();
-        control
-            .job
-            .as_ref()
-            .ok_or(StatusCode::CONFLICT)?
-            .pose
-            .clone()
+        let job = control.job.as_ref().ok_or(StatusCode::CONFLICT)?;
+        (job.pose.clone(), job.hands.clone())
+    };
+    // Load before taking the frame so a cold start cannot make the first result stale.
+    let mut extra = if let Some(prompts) = prompts {
+        let mut lock = hand_slot
+            .try_lock()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        if lock.is_none() {
+            *lock = Some(
+                timeout(Duration::from_secs(15), Worker::open("hands"))
+                    .await
+                    .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+                    .map_err(|state| {
+                        tracing::warn!(state, "YOLOE initialization failed");
+                        if state == "missing_model" {
+                            StatusCode::FAILED_DEPENDENCY
+                        } else {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        }
+                    })?,
+            );
+        }
+        Some((lock, prompts))
+    } else {
+        None
     };
     let mut guard = slot.try_lock().map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let mut worker = match guard.take() {
         Some(w) => w,
-        None => timeout(Duration::from_secs(15), Worker::open(true))
+        None => timeout(Duration::from_secs(15), Worker::open("pose"))
             .await
             .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
             .map_err(|state| {
@@ -244,6 +284,34 @@ pub(super) async fn pose(
         StatusCode::BAD_GATEWAY
     })?;
     *guard = Some(worker);
+    drop(guard);
+    output.associate(&predictions.persons);
+    let mut local = serde_json::Value::Null;
+    if let Some((lock, prompts)) = extra.take() {
+        let mut lock = lock;
+        let crops: Vec<_> = output
+            .bodies
+            .iter()
+            .flat_map(|b| b.arms.iter().filter_map(|a| a.crop))
+            .take(12)
+            .collect();
+        if !crops.is_empty() {
+            let mut worker = lock.take().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            let req = hands::Request {
+                crops,
+                prompts,
+                roi: frame.roi,
+            };
+            local = timeout(Duration::from_secs(5), worker.classify(jpeg, &req))
+                .await
+                .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+                .map_err(|e| {
+                    tracing::warn!(error=%e,"YOLOE inference failed");
+                    StatusCode::BAD_GATEWAY
+                })?;
+            *lock = Some(worker);
+        }
+    }
     let current = c.view.lock().unwrap().clone();
     let latest = c.analysis.status(&current);
     let same_job = c
@@ -266,9 +334,8 @@ pub(super) async fn pose(
     {
         return Err(StatusCode::CONFLICT);
     }
-    output.associate(&predictions.persons);
     Ok(Json(
-        serde_json::json!({"frame":frame,"pose":output,"jpeg":STANDARD.encode(jpeg)}),
+        serde_json::json!({"frame":frame,"pose":output,"local":local,"jpeg":STANDARD.encode(jpeg)}),
     ))
 }
 
@@ -278,28 +345,22 @@ struct Worker {
     output: ChildStdout,
 }
 impl Worker {
-    async fn open(pose: bool) -> Result<Self, &'static str> {
+    async fn open(kind: &str) -> Result<Self, &'static str> {
         let exe = std::env::current_exe().map_err(|_| "worker_error")?;
         let dir = exe.parent().unwrap().join("ai");
-        if !dir
-            .join(if pose {
-                "yolo11n-pose.onnx"
-            } else {
-                "yolo11n.onnx"
-            })
-            .is_file()
-        {
+        let (file, arg) = match kind {
+            "hands" => (hands::MODEL, "--detect-hands"),
+            "pose" => ("yolo11n-pose.onnx", "--detect-pose"),
+            _ => ("yolo11n.onnx", "--detect-person"),
+        };
+        if !dir.join(file).is_file() {
             return Err("missing_model");
         }
         if !dir.join(crate::detector::library()).is_file() {
             return Err("missing_runtime");
         }
         let mut child = Command::new(exe)
-            .arg(if pose {
-                "--detect-pose"
-            } else {
-                "--detect-person"
-            })
+            .arg(arg)
             .env_remove("LAB_VISION_API_KEY")
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -352,6 +413,21 @@ impl Worker {
         }
         self.input.write_u8(threshold).await?;
         self.input.write_all(frame).await?;
+        self.read_result().await
+    }
+    async fn classify(
+        &mut self,
+        jpeg: &[u8],
+        req: &hands::Request,
+    ) -> std::io::Result<serde_json::Value> {
+        let data = serde_json::to_vec(req)?;
+        self.input.write_u32_le(jpeg.len() as u32).await?;
+        self.input.write_u32_le(data.len() as u32).await?;
+        self.input.write_all(&data).await?;
+        self.input.write_all(jpeg).await?;
+        self.read_result().await
+    }
+    async fn read_result<T: serde::de::DeserializeOwned>(&mut self) -> std::io::Result<T> {
         let len = self.output.read_u32_le().await? as usize;
         if !(1..=1024 * 1024).contains(&len) {
             return Err(std::io::Error::other("invalid prediction size"));
@@ -375,7 +451,7 @@ async fn run(view: View, result: Arc<Mutex<ResultView>>, region: Arc<Mutex<Regio
         {
             if worker.is_none() {
                 *result.lock().unwrap() = ResultView::empty("loading");
-                match timeout(Duration::from_secs(15), Worker::open(false))
+                match timeout(Duration::from_secs(15), Worker::open("person"))
                     .await
                     .unwrap_or(Err("timeout"))
                 {

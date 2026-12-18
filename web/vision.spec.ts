@@ -117,7 +117,7 @@ test("threshold, prompt, single-shot upload and stale result handling", async ({
     await expect(button("立即识别")).toBeEnabled();
     await button("立即识别").click();
     await expect(page.getByText("人员 1 · 未佩戴")).toBeVisible();
-    await expect(button("手套识别")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("云端手套")).toHaveAttribute("aria-pressed", "true");
     await page.getByText("分析详情").click();
     await expect(page.getByText(/输入 123/)).toBeVisible();
     expect(calls.length).toBe(2);

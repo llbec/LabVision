@@ -38,8 +38,9 @@ fn main() -> std::io::Result<()> {
     let mode = std::env::args_os().nth(1);
     let check = mode.as_deref() == Some(std::ffi::OsStr::new("--check-ai"));
     let pose = mode.as_deref() == Some(std::ffi::OsStr::new("--detect-pose"));
-    if check || pose || mode.as_deref() == Some(std::ffi::OsStr::new("--detect-person")) {
-        let result = detector::worker(check, pose);
+    let hands = mode.as_deref() == Some(std::ffi::OsStr::new("--detect-hands"));
+    if check || pose || hands || mode.as_deref() == Some(std::ffi::OsStr::new("--detect-person")) {
+        let result = detector::worker(check, pose, hands);
         if let Err(e) = &result {
             eprintln!("AI_ERROR {e}");
         }

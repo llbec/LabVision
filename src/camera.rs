@@ -114,6 +114,10 @@ pub fn routes() -> Router {
             post(analysis::start).delete(analysis::stop),
         )
         .route("/api/analysis/pose", post(analysis::pose))
+        .route(
+            "/api/analysis/yoloe",
+            post(analysis::compare).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
         .route("/api/analysis/roi", axum::routing::put(analysis::region))
         .route("/api/analysis/frame/{id}", get(analysis::image))
         .with_state(camera)

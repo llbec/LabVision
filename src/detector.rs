@@ -4,6 +4,7 @@ use ort::{session::Session, value::Tensor};
 use std::io::{self, Read, Write};
 use std::time::Instant;
 
+pub(crate) mod hands;
 pub(crate) mod pose;
 const SIZE: usize = 640;
 const AREA: usize = SIZE * SIZE;
@@ -246,10 +247,12 @@ fn preload(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-pub fn worker(check: bool, pose: bool) -> Result<()> {
+pub fn worker(check: bool, pose: bool, hands: bool) -> Result<()> {
     let dir = std::env::current_exe()?.parent().unwrap().join("ai");
     let lib = dir.join(library());
-    let model = dir.join(if pose {
+    let model = dir.join(if hands {
+        hands::MODEL
+    } else if pose {
         "yolo11n-pose.onnx"
     } else {
         "yolo11n.onnx"
@@ -296,6 +299,26 @@ pub fn worker(check: bool, pose: bool) -> Result<()> {
             &Transform::new([640; 2], [640; 2], Roi::default()),
         )?;
         println!("YOLO11n-Pose output {shape:?}");
+        let mut hs = Session::builder()?
+            .with_intra_threads(2)?
+            .commit_from_file(dir.join(hands::MODEL))?;
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 85).encode(
+            &[128; 64 * 64 * 3],
+            64,
+            64,
+            jpeg_encoder::ColorType::Rgb,
+        )?;
+        hands::run(
+            &mut hs,
+            &jpeg,
+            hands::Request {
+                prompts: hands::Prompts { visual: None },
+                crops: vec![[16., 16., 48., 48.]],
+                roi: Roi::default(),
+            },
+        )?;
+        println!("OK: YOLOE hands-v1 inference");
         return Ok(());
     }
     let mut input = io::stdin().lock();
@@ -307,6 +330,27 @@ pub fn worker(check: bool, pose: bool) -> Result<()> {
         let size = u32::from_le_bytes(header) as usize;
         if !(4..=8 * 1024 * 1024).contains(&size) {
             return Err("invalid input".into());
+        }
+        if hands {
+            let mut len = [0; 4];
+            input.read_exact(&mut len)?;
+            let len = u32::from_le_bytes(len) as usize;
+            if len > 65536 {
+                return Err("invalid request".into());
+            }
+            let mut buf = vec![0; len];
+            input.read_exact(&mut buf)?;
+            let mut jpeg = vec![0; size];
+            input.read_exact(&mut jpeg)?;
+            let json = serde_json::to_vec(&hands::run(
+                &mut session,
+                &jpeg,
+                serde_json::from_slice(&buf)?,
+            )?)?;
+            output.write_all(&(json.len() as u32).to_le_bytes())?;
+            output.write_all(&json)?;
+            output.flush()?;
+            continue;
         }
         let mut raw = [0u16; 4];
         for v in &mut raw {

@@ -8,14 +8,14 @@ type Rect = [f32; 4];
 pub struct Arm {
     elbow: Option<Point>,
     wrist: Option<Point>,
-    crop: Option<Rect>,
+    pub(crate) crop: Option<Rect>,
     reason: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Body {
     bbox: Rect,
     person: Option<usize>,
-    arms: [Arm; 2],
+    pub(crate) arms: [Arm; 2],
 }
 #[derive(Serialize, Deserialize)]
 pub struct Poses {

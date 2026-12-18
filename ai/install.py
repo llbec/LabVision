@@ -8,6 +8,7 @@ import tarfile
 import zipfile
 
 MODEL = "7d8fd1717d9d5bbab6986cd134afb620649c7a394303d55b1e09fc00804cc5c1"
+HANDS = "8a528567e5abfe3160de310746aef2183deda27e122beac33811c747ecb3e6f9"
 POSE = "03d1f811198048b80f65b6ceeb6eb06f53fbcb818609c39539c9cae2f852966b"
 RELEASES = {
     "windows": ("win-x64-1.22.0.zip", "174c616efc0271194488642a72f1a514e01487da4dfe84c49296d66e40ebe0da"),
@@ -26,9 +27,11 @@ def install(platform, assets, runtime):
     name, digest = RELEASES[platform]
     data = verified(assets / ("onnxruntime-" + name), digest)
     weights = verified(assets / "yolo11n.onnx", MODEL)
+    hands = verified(assets / "yoloe-hands-v1.onnx", HANDS)
     pose = verified(assets / "yolo11n-pose.onnx", POSE)
     dest = runtime / "ai"
     dest.mkdir(parents=True, exist_ok=True)
+    (dest / "yoloe-hands-v1.onnx").write_bytes(hands)
     (dest / "yolo11n-pose.onnx").write_bytes(pose)
     (dest / "yolo11n.onnx").write_bytes(weights)
     shutil.copyfile(assets / "YOLO-LICENSE.txt", dest / "YOLO-LICENSE.txt")
